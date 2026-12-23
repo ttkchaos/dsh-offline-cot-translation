@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { detectProxy, normalizeProxy, readLineCache, selectFastest, writeLineCache } from '../lib/net-lines.js'
+import { detectProxy, normalizeProxy, PROBE_BUDGET_MS, PROBE_MAX_BYTES, readLineCache, selectFastest, writeLineCache } from '../lib/net-lines.js'
 
 test('normalizeProxy 统一成 http:// 形式', () => {
   assert.equal(normalizeProxy('127.0.0.1:8080'), 'http://127.0.0.1:8080')
@@ -60,6 +60,13 @@ test('selectFastest 对象候选取 label 与 url', async () => {
   )
   assert.equal(win.url, 'https://b/')
   assert.equal(win.label, 'B')
+})
+
+test('selectFastest 把测速窗口常量透传给 probe', async () => {
+  const seen = []
+  await selectFastest(['a'], { probe: (url, opts) => { seen.push(opts); return Promise.resolve(1) } })
+  assert.equal(seen[0].budgetMs, PROBE_BUDGET_MS)
+  assert.equal(seen[0].maxBytes, PROBE_MAX_BYTES)
 })
 
 test('线路缓存 7 天内往返命中', () => {

@@ -9,7 +9,7 @@ llama.cpp 本地推理（Hy-MT3-1.8B / Qwen3-0.6B，102 目标语言）为主路
 ## 安装 / Install
 
 1. 作为本地 bundle 安装进 DSH profile（`plugin_manager` 的 `install_bundle`，或 profile 的 `cordis.patch.yml` 引用本目录）。
-2. **llama 主路径（推荐）**：打开插件详情页，在「llama 整句模型」区下载模型；首次会先取 llama.cpp CPU 构建（b13642，自动走镜像/代理），再下 GGUF。
+2. **llama 主路径（推荐）**：打开插件详情页，在「llama 整句模型」区下载模型；首次会先取 llama.cpp CPU 构建（b13642，多线路并发测速 ≈20 秒取最快镜像/代理），再下 GGUF。
    断网或自定义环境：把 `llamaServerPath` / `llamaModelPath` 指向已有二进制与模型即可跳过下载。
 3. **argos 兜底（可选）**：插件页「argos 兜底整句模型」区下载（Windows 自动装 embeddable Python 运行时），或手动跑 `scripts/setup-argos.ps1` / `scripts/setup-argos.sh`。
 
