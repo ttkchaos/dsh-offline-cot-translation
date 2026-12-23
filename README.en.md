@@ -13,7 +13,9 @@ runs locally — no network and no account at translation time. MIT-licensed.
    reference this directory from the profile's `cordis.patch.yml`).
 2. **llama primary path (recommended)**: open the plugin detail page and download a model in
    the "llama sentence model" section; the first run fetches the llama.cpp CPU build (b13642,
-   automatic mirror/proxy fallback), then the GGUF.
+   automatic mirror/proxy fallback), then the GGUF. Line strategy: the direct line is tried
+   first and speed-metered over a 4s window — at ≥ 2MB/s it is kept (no probe); below 2MB/s a
+   ≈20s all-line speed test picks a faster one.
    Offline or custom environments: point `llamaServerPath` / `llamaModelPath` at existing
    binaries and models to skip the download.
 3. **argos fallback (optional)**: download in the "argos fallback sentence model" section on
