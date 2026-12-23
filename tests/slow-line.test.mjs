@@ -62,6 +62,22 @@ test('zero-byte stall inside the window counts as slow', async () => {
   assert.deepEqual(calls, ['a', 'b'])
 })
 
+test('hard first-line error also falls through to the probe', async () => {
+  const calls = []
+  await downloadViaLine({
+    ...base, slowCheckMs: 1000,
+    download: async (opts) => {
+      calls.push(opts.url)
+      if (opts.url === 'a') throw new Error('connect ECONNREFUSED 127.0.0.1:443')
+      return opts.dest
+    },
+    select: async () => ({ url: 'b', via: 'direct' }),
+    cacheRead: () => null,
+    cacheWrite: noop,
+  })
+  assert.deepEqual(calls, ['a', 'b'])
+})
+
 test('valid line cache: cached line is tried first, probe skipped', async () => {
   const calls = []
   await downloadViaLine({
