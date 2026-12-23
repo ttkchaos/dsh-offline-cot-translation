@@ -15,6 +15,7 @@
 import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
+import { freemem } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { Service } from '@deepseek-ai/cordis'
 import * as Schemastery from '@deepseek-ai/schemastery'
@@ -22,7 +23,7 @@ import { isChineseDominant } from './lib/lang.js'
 import { ArgosPool, resolveArgosPython } from './lib/argos.js'
 import { LlamaWorker, sweepStaleLlamaServer } from './lib/llama.js'
 import { ensureLlamaRuntime, llamaPaths, probeInstalledMap, probeLlamaInstalled, removeLlamaModel, resolveLlamaPaths } from './lib/llama-install.js'
-import { DEFAULT_LLAMA_MODEL_ID, LLAMA_MODELS, resolveLlamaModel } from './lib/llama-models.js'
+import { DEFAULT_LLAMA_MODEL_ID, LLAMA_MODELS, recommendLlamaParallel, resolveLlamaModel } from './lib/llama-models.js'
 import { DEFAULT_TARGET, isChineseTarget, normalizeLanguageCode, usesCjkScript } from './lib/languages.js'
 import { splitBlocks, protectLine, restoreLine, assembleMarkdown, isProtectedOnly, fillFragments } from './lib/markdown.js'
 import { parseSetupProgress } from './lib/progress.js'
@@ -125,6 +126,8 @@ export default class OfflineTranslator extends Service {
       .description('llama 单行翻译请求超时（毫秒）；长行推理较慢，独立于 argos 的 timeoutMs。'),
     llamaThreads: z.natural().min(0).max(256).default(0)
       .description('llama-server CPU 线程数；0=交给 llama.cpp 自适应。'),
+    llamaParallel: z.natural().min(0).max(8).default(0)
+      .description('llama-server 并行槽数（-np）；0=按空余内存自动推荐（候选 4/2/1）；worker 重启（切模型/切上下文/重载插件）时生效。'),
     llamaStatus: z.string().default('').volatile()
       .description('llama 模型安装状态 JSON（phase/pct/text），Host 推送、客户端设置页展示。'),
     argosPython: z.string().default('')
@@ -233,6 +236,13 @@ export default class OfflineTranslator extends Service {
     const model = resolveLlamaModel(modelId)
     const value = Number(this._parseLlamaContexts()[model.id])
     return model.contexts.includes(value) ? value : model.defaultContext
+  }
+
+  /** 并行槽数：显式 llamaParallel 优先；0=按空余内存自动推荐（recommendLlamaParallel）。 */
+  _llamaParallel(modelEntry) {
+    const explicit = Number(this.config.llamaParallel) || 0
+    if (explicit > 0) return Math.min(explicit, 8)
+    return recommendLlamaParallel(modelEntry, this._contextForModel(modelEntry.id), freemem())
   }
 
   /** 写 volatile 配置字段（llamaModel/llamaContexts 等）：优先配置代理 set，回退 settings.update。 */
@@ -397,6 +407,9 @@ export default class OfflineTranslator extends Service {
       timeoutMs: this.config.llamaTimeoutMs ?? 120_000,
       ctxSize,
       threads: this.config.llamaThreads || 0,
+      parallel: this._llamaParallel(modelEntry),
+      // 槽位动作端点（--slot-save-path）启用开关：目录只供每次喂入后 erase 清上下文。
+      slotSavePath: join(llamaPaths(PLUGIN_DIR).dir, 'slot-save'),
       maxTokens: modelEntry.maxTokens,
       disableThinking: modelEntry.disableThinking,
     })

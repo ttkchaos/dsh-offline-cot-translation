@@ -6,8 +6,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DEFAULT_PARALLEL, buildLlamaServerArgs, LlamaWorker, sweepStaleLlamaServer } from '../lib/llama.js'
-import { LLAMA_MODELS } from '../lib/llama-models.js'
+import { DEFAULT_PARALLEL, PROMPT_OVERHEAD_TOKENS, buildLlamaServerArgs, estimateTokens, LlamaWorker, planFeeds, sweepStaleLlamaServer } from '../lib/llama.js'
+import { LLAMA_MODELS, recommendLlamaParallel } from '../lib/llama-models.js'
 
 /** 假 llama-server：按命令行 --port 起本地 HTTP 服务，模拟 /health 与 /v1/chat/completions。 */
 function makeFakeServer() {
@@ -206,4 +206,49 @@ test('LlamaWorker：_launch 写 pidFile 记录，stop 后移除', async () => {
   worker.stop()
   assert.equal(existsSync(pidFile), false)
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('estimateTokens：CJK 每字 1 token、拉丁按 4 字符/token 启发式', () => {
+  assert.equal(estimateTokens('中文四字'), 4)
+  assert.equal(estimateTokens('abcdefgh'), 2)
+  assert.equal(estimateTokens(''), 0)
+  assert.equal(estimateTokens(null), 0)
+})
+
+test('planFeeds：超预算行（估算+模板+max_tokens > 每槽安全量）进 overflow 串行队列', () => {
+  // qwen 档位：ctx 8192 ÷ np 4 = 2048/槽，safe = 2048 − 64 = 1984；max_tokens 1024 → 行预算 912 token。
+  const short = 'plain english line'
+  const huge = 'word '.repeat(1200) // ≈1200 token > 912
+  const plan = planFeeds([short, huge], { ctxSize: 8192, parallel: 4, maxTokens: 1024 })
+  assert.equal(plan.perSlot, 2048)
+  assert.equal(plan.safe, 1984)
+  assert.deepEqual(plan.fits, [0])
+  assert.deepEqual(plan.overflow, [1])
+  // Hy 档位（每槽 4096、max_tokens 2048 → 行预算 1936 token）：4000 字符英文行（≈1000 token）应进并发批。
+  const longEnglish = 'word '.repeat(1000)
+  const plan2 = planFeeds([longEnglish], { ctxSize: 16384, parallel: 4, maxTokens: 2048 })
+  assert.deepEqual(plan2.fits, [0])
+  assert.deepEqual(plan2.overflow, [])
+})
+
+test('planFeeds：预算推导含模板开销（PROMPT_OVERHEAD_TOKENS）', () => {
+  // 边界：行 token 恰好用尽 safe − 模板 − max_tokens 时应 fits。
+  const exact = 'x'.repeat((1984 - PROMPT_OVERHEAD_TOKENS - 1024) * 4) // 912 token 的拉丁行
+  const plan = planFeeds([exact], { ctxSize: 8192, parallel: 4, maxTokens: 1024 })
+  assert.deepEqual(plan.fits, [0])
+})
+
+test('recommendLlamaParallel：内存充足 4、紧张降槽、未知回首候选', () => {
+  assert.equal(recommendLlamaParallel('hy-mt3-1.8b', 16384, 0), 4)
+  assert.equal(recommendLlamaParallel('hy-mt3-1.8b', 16384, 32 * 1024 ** 3), 4)
+  assert.equal(recommendLlamaParallel('hy-mt3-1.8b', 16384, 2 * 1024 ** 3), 1)
+  assert.equal(recommendLlamaParallel('qwen3-0.6b', 8192, 8 * 1024 ** 3), 4)
+})
+
+test('buildLlamaServerArgs：slotSavePath 开启槽位动作端点', () => {
+  const withPath = buildLlamaServerArgs({ model: 'm.gguf', port: 1, slotSavePath: 'D:/x/slot-save' })
+  assert.ok(withPath.includes('--slot-save-path'))
+  assert.equal(withPath[withPath.indexOf('--slot-save-path') + 1], 'D:/x/slot-save')
+  const without = buildLlamaServerArgs({ model: 'm.gguf', port: 1 })
+  assert.ok(!without.includes('--slot-save-path'))
 })

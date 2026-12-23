@@ -38,6 +38,7 @@ llama.cpp 本地推理（Hy-MT3-1.8B / Qwen3-0.6B，102 目标语言）为主路
 | `maxTextChars` | `4000` | 单块送译的最大字符数 |
 | `timeoutMs` | `30000` | 单次翻译超时（毫秒） |
 | `llamaContexts` | Hy 16384 / Qwen 8192 | 每模型上下文档位（2048–32768，4 槽均分） |
+| `llamaParallel` | `0` | llama-server 并行槽数（-np）；0 = 按空余内存自动推荐（候选 4/2/1），worker 重启时生效 |
 | `llamaServerPath` / `llamaModelPath` | 空 | 指向已有 llama-server / GGUF，跳过下载 |
 | `argosPython` | 空 | 已装 argostranslate 的 Python 解释器 |
 

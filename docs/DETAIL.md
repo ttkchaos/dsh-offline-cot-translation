@@ -31,11 +31,18 @@
 
 **llama worker（`lib/llama.js`，OpenAI 兼容 HTTP）**：
 
-- 首用挑本地空闲端口 → spawn `llama-server -m <gguf> --host 127.0.0.1 --port <p> -c <模型上下文> -np 4 --jinja --no-webui --kv-unified`
+- 首用挑本地空闲端口 → spawn `llama-server -m <gguf> --host 127.0.0.1 --port <p> -c <模型上下文> -np <槽数> --jinja --no-webui --kv-unified --slot-save-path <runtime/llama/slot-save>`
   → 轮询 `/health` 200 就绪；空闲 `workerIdleMs` 后回收；切引擎/切模型/改上下文时主动停掉（下次使用按新参数重拉）。
+  槽数 = `llamaParallel`（0=自动：按空余内存从 4/2/1 降序推荐；实测 np=6 回退，候选不上 4 以上）；
   llama-server 把 `-c` 按并行槽均分（每槽 = 总量 ÷ 4），defaultContext 因此为 Hy 16384（4096/槽）、
   Qwen 8192（2048/槽）——与旧 np=2 的每槽有效值一致。
   `--kv-unified` 让槽间共享一块 KV 池并启用跨槽 prompt 前缀共享（共享前缀的 prefill 只算一次）。
+  `--slot-save-path` 开启槽位动作端点：每次喂入后 `POST /slots/{i} {action:"erase"}` 清空上下文
+  （端点未开启/槽缺失静默跳过——清理是增益，不是依赖；目录需已存在，启动前 mkdir）。
+- **安全填入（`planFeeds`）**：每槽安全量 = 总上下文 ÷ 槽数 − 64 余量；逐行估算（CJK 每字 1 token、
+  其余 4 字符/token，另加 48 token 模板开销）+ `max_tokens` ≤ 安全量的行走并发批，
+  超预算的行走串行队列——单序列独占统一 KV 池时可用全池，不被每槽切片挤掉前缀。
+  输出顶到 `max_tokens` 的行计入 `truncatedLines`（探针 `scripts/probe-skipped.mjs` 可核）。
 - 上下文大小按模型独立保存（`llamaContexts`，可选 2048/4096/8192/16384/32768，均为总窗口）；内存估算
   = 权重文件 + `上下文 × kvBytesPerToken` + 128MiB 固定推理缓冲；KV/token 由架构算得
   （Hy-MT3-1.8B：32 层×4 KV 头×128 = 64KiB；Qwen3-0.6B：28 层×8 KV 头×128 = 112KiB）。
@@ -102,6 +109,7 @@
 | `llamaModelPath` | 空 | 显式指定 GGUF；留空用 `runtime/llama/models/<模型文件>` |
 | `llamaTimeoutMs` | `120000` | llama 单行请求超时（毫秒） |
 | `llamaThreads` | `0` | llama-server CPU 线程数；0 自适应 |
+| `llamaParallel` | `0` | llama-server 并行槽数（-np）；0 = 按空余内存自动推荐（4/2/1）；worker 重启时生效 |
 | `llamaStatus` | 空 | llama 状态 JSON（volatile） |
 | `argosPython` | 空 | 显式指定能 import argostranslate 的 python（默认探测自带 runtime → PATH） |
 | `workerIdleMs` | `1800000` | 常驻 worker 空闲回收（毫秒，llama 与 argos 共用） |
