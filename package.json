@@ -26,6 +26,9 @@
     "scripts/**",
     "THIRD-PARTY-NOTICES.md"
   ],
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.1"
+  },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
     "@deepseek-ai/schemastery": "*"
