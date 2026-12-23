@@ -1,10 +1,42 @@
 /** lib/net-lines.js 单测：代理检测、线路测速选择、缓存往返。 */
 import assert from 'node:assert/strict'
+import net from 'node:net'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { detectProxy, normalizeProxy, PROBE_BUDGET_MS, PROBE_MAX_BYTES, readLineCache, selectFastest, writeLineCache } from '../lib/net-lines.js'
+import { detectProxy, httpGet, normalizeProxy, PROBE_BUDGET_MS, PROBE_MAX_BYTES, readLineCache, selectFastest, writeLineCache } from '../lib/net-lines.js'
+
+/** 只 accept 不答话的静默服务器：钉死 abort/budget 在响应头之前也能砍断静默线。 */
+async function silentServer() {
+  const srv = net.createServer(() => { /* never responds */ })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  return { srv, url: `http://127.0.0.1:${srv.address().port}/x` }
+}
+
+test('静默线：abort 在响应头之前也能砍断（readHead 挂起不再卡死）', async () => {
+  const { srv, url } = await silentServer()
+  try {
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 100)
+    const t0 = Date.now()
+    await assert.rejects(httpGet(url, { signal: ac.signal, budgetMs: Infinity }), /closed before response headers/)
+    assert.ok(Date.now() - t0 < 3000, 'abort should cut a silent line promptly')
+  } finally {
+    srv.close()
+  }
+})
+
+test('静默线：预算窗口封顶测速探测', async () => {
+  const { srv, url } = await silentServer()
+  try {
+    const t0 = Date.now()
+    await assert.rejects(httpGet(url, { budgetMs: 300, wait: true }), /closed before response headers/)
+    assert.ok(Date.now() - t0 < 3000, 'budget should cap the probe window')
+  } finally {
+    srv.close()
+  }
+})
 
 test('normalizeProxy 统一成 http:// 形式', () => {
   assert.equal(normalizeProxy('127.0.0.1:8080'), 'http://127.0.0.1:8080')

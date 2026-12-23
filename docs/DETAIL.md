@@ -87,7 +87,7 @@
 | `qwen3-0.6b` | `Qwen3-0.6B-Q4_K_M.gguf` | 396,705,472 B ≈ 397MB | Apache-2.0 | 轻量通用小模型，便于验证链路/低配环境 |
 
 - 运行时位置：`runtime/llama/bin/llama-server(.exe)`（共享，钉 llama.cpp `b13642` CPU 构建，
-  约 28MB zip，GitHub Release 失败自动走 `gh-proxy.com` 镜像）；模型在 `runtime/llama/models/<file>`，可并存。
+  约 28MB zip，`gh-proxy.com` 镜像直连优先、GitHub Release 作回退）；模型在 `runtime/llama/models/<file>`，可并存。
 - 插件页逐模型提供「下载 / 删除」（两步确认）与「使用此模型」切换；下载完成后自动把 `llamaModel` 切到该模型
   并按该模型自己的上下文启动 llama-server；删除只删模型文件（列表档位保留可重下），若删的是当前使用模型且
   本地还有其它已装模型则自动切到下一个。动作走 `modelAction` volatile 触发器：
