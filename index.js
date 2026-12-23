@@ -523,6 +523,33 @@ export default class OfflineTranslator extends Service {
         if (!isUntranslated(translatable[index], candidate)) results[index] = candidate
       })
     }
+    // 逐行 argos 救援（仅 llama 主路径 + zh 目标）：小模型的原样回显 / 占位符幻觉是
+    // 质量天花板，同提示词重试往往救不回；argos 整句翻译在这些骨架行上更稳
+    //（占位符串作为 OOV 原样透传）。argos 不可用或救援仍失败才回退原文行。
+    if (engineId === 'llama' && target === 'zh') {
+      const stillBad = []
+      translatable.forEach((entry, index) => {
+        if (fragSet.has(entry)) return
+        if (isUntranslated(entry, results[index])) stillBad.push(index)
+      })
+      if (stillBad.length > 0) {
+        const argos = await this._resolveArgos()
+        if (argos) {
+          try {
+            const rescued = await argos.translate(
+              stillBad.map((index) => translatable[index].body),
+              { signal, timeoutMs: this.config.timeoutMs },
+            )
+            stillBad.forEach((index, position) => {
+              const candidate = String(rescued[position] ?? '')
+              if (!isUntranslated(translatable[index], candidate)) results[index] = candidate
+            })
+          } catch (err) {
+            this._debugLog(`per-line argos rescue failed: ${err?.message || err}`)
+          }
+        }
+      }
+    }
     const outLines = translatable.map((entry, index) => {
       if (fragSet.has(entry)) return results[index]
       const intact = entry.tokens.every((_token, tokenIndex) => results[index].includes(`XCODEX${tokenIndex}X`))
