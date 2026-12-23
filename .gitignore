@@ -1,0 +1,9 @@
+node_modules/
+.venv*/
+.cache/
+__pycache__/
+tmp-*
+*.log
+.dsh/
+
+runtime/

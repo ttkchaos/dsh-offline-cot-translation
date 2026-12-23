@@ -1,0 +1,8 @@
+# 支持渠道：GitHub 读此文件在仓库页渲染对应按钮。
+# github_sponsors：在 github.com/sponsors/ttkchaos 开通 Sponsors 后按钮即生效。
+github_sponsors:
+  - ttkchaos
+# 爱发电（无专用键，惯例走 custom）：
+custom:
+  - "https://afdian.com/a/ttkchaos"
+# ko_fi: your-ko-fi-handle

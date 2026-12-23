@@ -1,0 +1,24 @@
+# @local/dsh-offline-cot-translation bundle 层。
+# 两行：① 离线翻译服务（本包，注册与官方同名同 API 的 ctx.translator；llama 主路径 + argos 兜底）；
+#       ② 官方 CoT 翻译 UI 包（按原名只读引用 DSH 安装目录内的官方包，本体零改动）。
+# ⚠ 不要同时启用官方 @deepseek-ai/dsh-experimental-cot-translation-bundle：
+#   两者都注册 ctx.translator 服务键，会冲突。二选一。
+- insert:
+    - id: offline-translator
+      name: '@local/dsh-offline-cot-translation'
+      config:
+        maxTextChars: 4000
+        timeoutMs: 30000
+        # 引擎与模型选择（插件页可改，均为 volatile 配置，默认值来自 Config schema）：
+        #   engine: llama           # llama（多语言主路径，中文目标自动回退 argos）或 argos（仅兜底）
+        #   llamaModel: hy-mt3-1.8b # 可选 hy-mt3-1.8b / qwen3-0.6b（模型清单见 lib/llama-models.js）
+        #   llamaContexts: '{}'     # 每模型上下文大小 JSON 映射，如 {"hy-mt3-1.8b":8192,"qwen3-0.6b":4096}
+        #   targetLanguage: zh      # 目标语言码（Hy-MT3 102 语种，插件页下拉切换）
+        # 自定义运行时/模型（留空用插件 runtime/llama/ 下自动下载的位置）：
+        #   llamaServerPath: ''
+        #   llamaModelPath: ''
+    - id: offline-cot-translation
+      name: '@deepseek-ai/dsh-experimental-client-ui-cot-translation'
+      config:
+        provider: bing
+        targetLanguage: zh

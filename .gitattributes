@@ -1,0 +1,4 @@
+# PowerShell 5.1 对 LF-only 文件的 here-string 解析会报错（PS7 无此问题），
+# 本插件的 .ps1 必须保持 CRLF；.sh 保持 LF。
+*.ps1 text eol=crlf
+*.sh text eol=lf

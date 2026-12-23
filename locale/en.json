@@ -1,0 +1,17 @@
+{
+  "meta": {
+    "title": "Offline reasoning translation",
+    "description": "Offline sentence translation of reasoning: llama primary (102 languages), argos fallback (en→zh); optional bilingual output; models downloadable/removable on the plugin page.",
+    "detail": "docs/USAGE.md"
+  },
+  "model": {
+    "title": "Sentence translation model",
+    "missing": "No sentence translation model detected (download a llama model on the plugin page, or the argos fallback).",
+    "ready": "Model ready — sentence translation enabled.",
+    "running": "Installing...",
+    "failed": "Install failed: ",
+    "unknown": "Model status unknown (Host pushes none).",
+    "download": "Download model",
+    "downloading": "Downloading..."
+  }
+}
