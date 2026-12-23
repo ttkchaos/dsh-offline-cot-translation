@@ -140,7 +140,7 @@ test('_translateArgos 集成：混排行占位后送译，纯中文行不送、�
   assert.ok(out.includes('- ZH(点击后 Host 在后台运行安装脚本（ Windows 跑 `setup.ps1` ）)'), out)
 })
 
-test('_translateArgos 集成：路径 / URL 占位后不被翻译', async () => {
+test('_translateArgos 集成：URL 占位、相对路径原样透传', async () => {
   const inst = Object.create(OfflineTranslator.prototype)
   inst.config = { showEnglish: { get: () => false }, timeoutMs: 1000 }
   const seen = []
@@ -152,7 +152,7 @@ test('_translateArgos 集成：路径 / URL 占位后不被翻译', async () => 
   }
   const text = 'Check scripts/a/b.ps1 and https://example.com/x now.'
   const out = await OfflineTranslator.prototype._translateArgos.call(inst, worker, text, undefined)
-  assert.deepEqual(seen[0], ['Check XCODEX1X and XCODEX0X now.'])
+  assert.deepEqual(seen[0], ['Check scripts/a/b.ps1 and XCODEX0X now.'])
   assert.ok(out.includes('scripts/a/b.ps1'), out)
   assert.ok(out.includes('https://example.com/x'), out)
 })
@@ -162,12 +162,12 @@ test('_translateArgos 集成：模型丢失占位符的行回退原文，其余�
   inst.config = { showEnglish: { get: () => false }, timeoutMs: 1000 }
   const worker = {
     translate: async (lines) => lines.map((line, index) =>
-      index === 0 ? '模型幻觉丢掉了 XCODEX1X 的产物' : `ZH(${line})`),
+      index === 0 ? '模型幻觉丢掉了产物' : `ZH(${line})`),
   }
-  const text = 'Check scripts/a.ps1 and B now.\nSecond line `code` here.'
+  const text = 'Check `scripts/a.ps1` and B now.\nSecond line `code` here.'
   const out = await OfflineTranslator.prototype._translateArgos.call(inst, worker, text, undefined)
-  // 第一行缺 XCODEX1X（路径 token）→ 回退原文行；第二行 token 齐全 → 正常还原。
-  assert.ok(out.includes('Check scripts/a.ps1 and B now.'), out)
+  // 第一行缺 XCODEX0X（行内代码 token）→ 回退原文行；第二行 token 齐全 → 正常还原。
+  assert.ok(out.includes('Check `scripts/a.ps1` and B now.'), out)
   assert.ok(out.includes('ZH(Second line `code` here.)'), out)
   assert.ok(!out.includes('模型幻觉'), out)
 })
