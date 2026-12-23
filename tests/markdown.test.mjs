@@ -41,7 +41,7 @@ test('protectLine/restoreLine：行内代码占位 + 结构前缀往返', () => 
 
 test('protectLine：路径 / URL / 中文片段统一占位，restoreLine 原样还原', () => {
   const cases = [
-    'see D:\\tools\\self-developed-tool\\维护说明.md now',
+    'see D:\\work\\docs\\维护说明.md now',
     'open \\\\server\\share\\file.txt ok',
     'read /usr/lib/python3.12/argparse.py then ~/.dsh/profiles',
     'visit https://example.com/a_b?x=1. end',
