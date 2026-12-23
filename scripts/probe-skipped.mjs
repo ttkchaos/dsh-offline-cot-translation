@@ -2,15 +2,17 @@
  * 复现「段落被跳过」：多槽（np=4 + --kv-unified）下逐行校验占位符完整性。
  *
  * 用真实 LlamaWorker 跑一批仿 CoT 的行（短/长、行内代码、URL、路径、混排），
- * 套用 index.js 的 isUntranslated 判定（缺 token / 空 / 原样吐回），
+ * 套用 lib/markdown.js 的 isUntranslated 判定（缺 token / 空 / 原样吐回），
  * 再做一次还原重试，统计最终回退原文（= 被跳过）的行数与样例。
- * 另检跨槽污染：响应里出现不属于本行 token 表的 XCODEX 索引。
+ * 另检跨槽污染：响应里出现不属于本行 token 表的占位符索引。
+ * 占位符形态取模型条目的 placeholder 字段（与 index.js 主路径同源）。
  *
  *   node scripts/probe-skipped.mjs            # 默认 np=4 ctx=16384（当前配置）
  *   node scripts/probe-skipped.mjs 2 8192     # 对照：np=2 ctx=8192（旧配置）
  */
 import { LlamaWorker, planFeeds } from '../lib/llama.js'
-import { protectLine, isProtectedOnly } from '../lib/markdown.js'
+import { getLlamaModel } from '../lib/llama-models.js'
+import { DEFAULT_PLACEHOLDER, isProtectedOnly, isUntranslated, placeholderRe, protectLine } from '../lib/markdown.js'
 
 const ROOT = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
 const server = `${ROOT}runtime/llama/bin/llama-server.exe`.replace(/\//g, '\\')
@@ -25,6 +27,7 @@ const MODEL_PATHS = {
 }
 const model = (MODEL_PATHS[modelKey] ?? MODEL_PATHS.hy).replace(/\//g, '\\')
 const maxTokens = Number(argv[3]) || (modelKey === 'qwen' ? 1024 : 2048)
+const style = (getLlamaModel(modelKey === 'qwen' ? 'qwen3-0.6b' : 'hy-mt3-1.8b') ?? {}).placeholder ?? DEFAULT_PLACEHOLDER
 
 const SHORT = [
   'The worker pool keeps python processes warm for thirty minutes.',
@@ -59,17 +62,10 @@ const worker = new LlamaWorker({
   slotSavePath: `${ROOT}runtime/llama/slot-save`.replace(/\//g, '\\'),
 })
 
-const isUntranslated = (entry, result) => {
-  const intact = entry.tokens.every((_t, i) => result.includes(`XCODEX${i}X`))
-  if (!intact) return true
-  const trimmed = String(result).trim()
-  return trimmed === '' || trimmed === String(entry.body).trim()
-}
-
 const t0 = Date.now()
 await worker.ensureReady()
 const bootMs = Date.now() - t0
-const prots = lines.map((line) => protectLine(line, { protectCJK: true })).filter((p) => !isProtectedOnly(p.body))
+const prots = lines.map((line) => protectLine(line, { protectCJK: true, style })).filter((p) => !isProtectedOnly(p.body, style))
 const plan = planFeeds(prots.map((p) => p.body), { ctxSize, parallel, maxTokens })
 const t1 = Date.now()
 const results = await worker.translate(prots.map((p) => p.body), { targetLanguage: 'zh' })
@@ -80,10 +76,10 @@ let bad = []
 let polluted = 0
 prots.forEach((entry, i) => {
   const result = String(results[i] ?? '')
-  for (const m of result.matchAll(/XCODEX(\d+)X/g)) {
+  for (const m of result.matchAll(placeholderRe(style))) {
     if (Number(m[1]) >= entry.tokens.length) polluted += 1
   }
-  if (isUntranslated(entry, result)) bad.push(i)
+  if (isUntranslated(entry, result, style)) bad.push(i)
 })
 
 const t2 = Date.now()
@@ -91,7 +87,7 @@ let retried = 0
 if (bad.length) {
   const retry = await worker.translate(bad.map((i) => prots[i].body), { targetLanguage: 'zh' })
   retried = bad.length
-  bad = bad.filter((i, position) => isUntranslated(prots[i], String(retry[position] ?? '')))
+  bad = bad.filter((i, position) => isUntranslated(prots[i], String(retry[position] ?? ''), style))
 }
 const totalMs = Date.now() - t0
 

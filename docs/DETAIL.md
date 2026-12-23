@@ -23,9 +23,14 @@
 2. `protectLine` 按 `PROTECT_RULES` 注册表占位保护：行内代码、强调、URL、Windows/UNC/Unix 路径；
    中文目标（`zh`/`zh-TR`）额外保护 CJK 片段（非中文目标不保护，源文里的中文也交给模型翻译）；
    结构前缀（标题/列表/引用）先剥掉、还原时补回；
+   占位符形态由 `PLACEHOLDER_STYLES` 注册表选择（codex/angle/brace/bracket，默认 codex），
+   模型条目 `placeholder` 字段选形态、管线同源传递：`probe-echo` 实测 qwen 回显 brace 9/20 < codex 11/20
+   （missing 0；bracket 缺 5 最差）、hy 全形态 0 回显——两模型条目现统一 brace（token 更短、OOV 负担更低）；
 3. 行级 LRU 缓存，键为 `引擎|目标语言|正文`（切引擎或切语言不串缓存）；
 4. 送 worker 翻译，`options` 带 `{ signal, timeoutMs, targetLanguage }`；
-5. 占位符完整性校验：缺任一 `XCODEX<i>X` 的行重试一次，仍失败回退原文行；
+5. 占位符完整性校验（`isUntranslated`/`isIntact`，lib/markdown.js 单点导出，校验/重试/救援/缓存回写共用）：
+   缺任一占位 token / 空输出 / 原样吐回的行经 `repairBad` 重试一次；llama+zh 仍失败再逐行 argos 救援
+   （占位符串作 OOV 透传）；仍失败回退原文行；
 6. 还原占位符 + 补前缀；CJK 目标（zh/zh-TR/yue/ja）合并 CJK 间多余空格；
 7. `assembleMarkdown` 组装，`showEnglish` 控制是否逐行附原文（列表项编号只保留一份）。
 

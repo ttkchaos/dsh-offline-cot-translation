@@ -25,7 +25,7 @@ import { LlamaWorker, sweepStaleLlamaServer } from './lib/llama.js'
 import { ensureLlamaRuntime, llamaPaths, probeInstalledMap, probeLlamaInstalled, removeLlamaModel, resolveLlamaPaths } from './lib/llama-install.js'
 import { DEFAULT_LLAMA_MODEL_ID, LLAMA_MODELS, recommendLlamaParallel, resolveLlamaModel } from './lib/llama-models.js'
 import { DEFAULT_TARGET, isChineseTarget, normalizeLanguageCode, usesCjkScript } from './lib/languages.js'
-import { splitBlocks, protectLine, restoreLine, assembleMarkdown, isProtectedOnly, fillFragments } from './lib/markdown.js'
+import { DEFAULT_PLACEHOLDER, assembleMarkdown, fillFragments, isIntact, isProtectedOnly, isUntranslated, placeholderParts, placeholderStyle, protectLine, restoreLine, splitBlocks } from './lib/markdown.js'
 import { parseSetupProgress } from './lib/progress.js'
 import { parseModelAction } from './lib/action.js'
 import { patchModelStatus } from './lib/status-file.js'
@@ -438,16 +438,16 @@ export default class OfflineTranslator extends Service {
    * worker 只需实现 translate(lines, options)；options 带 targetLanguage，各引擎自解释。
    * targetLang 决定 CJK 保护与中文排版规则；engineId 参与行级缓存键（切引擎/语言不串缓存）。
    */
-  async _translateWholeSentence(worker, text, signal, { targetLang = 'zh', engineId = 'argos' } = {}) {
+  async _translateWholeSentence(worker, text, signal, { targetLang = 'zh', engineId = 'argos', placeholder = DEFAULT_PLACEHOLDER } = {}) {
     const target = normalizeLanguageCode(targetLang) ?? DEFAULT_TARGET
     const protectCJK = isChineseTarget(target)
     const mergeCjkGap = usesCjkScript(target)
     const blocks = splitBlocks(text)
     const texts = blocks.filter((block) => block.kind === 'text')
-    const protectedLines = texts.flatMap((block) => block.lines.map((line) => protectLine(line, { protectCJK })))
+    const protectedLines = texts.flatMap((block) => block.lines.map((line) => protectLine(line, { protectCJK, style: placeholder })))
     // 中文片段 / 路径 / URL / 行内代码已统一占位（protectLine），模型只译骨架；
     // 整行只剩占位符的（纯中文行 / 纯路径行）不送模型，直接还原即得原文。
-    const translatable = protectedLines.filter((entry) => !isProtectedOnly(entry.body))
+    const translatable = protectedLines.filter((entry) => !isProtectedOnly(entry.body, placeholder))
     // 中文主导行走碎片路径（en→zh 专项：argos 模型对占位符串只会原样输出，
     // 历史上表现为汉字被替换成「QQ」/星号串）；非中文目标整行送译。
     const fragSet = new Set(target === 'zh'
@@ -455,9 +455,10 @@ export default class OfflineTranslator extends Service {
       : [])
     const modelEntries = translatable.filter((entry) => !fragSet.has(entry))
     const fragWords = []
+    const singleTokenRe = placeholderStyle(placeholder).single()
     for (const entry of fragSet) {
-      for (const part of String(entry.body).split(/(XCODEX\d+X)/)) {
-        if (/^XCODEX\d+X$/.test(part)) continue
+      for (const part of placeholderParts(entry.body, placeholder)) {
+        if (singleTokenRe.test(part)) continue
         for (const word of part.match(/[A-Za-z][A-Za-z'-]*/g) ?? []) {
           if (!fragWords.includes(word)) fragWords.push(word)
         }
@@ -499,61 +500,53 @@ export default class OfflineTranslator extends Service {
     // 换成无关中文串）。缺任一 token 的行回退原文行——宁可不译，不输出幻觉。
     let modelCursor = 0
     const results = translatable.map((entry) => {
-      if (fragSet.has(entry)) return fillFragments(entry.body, (word) => fragDict.get(word))
+      if (fragSet.has(entry)) return fillFragments(entry.body, (word) => fragDict.get(word), placeholder)
       const result = translated[modelCursor] ?? ''
       modelCursor += 1
       return result
     })
+    // 单行修复：把坏行交给给定翻译器，逐行复验、通过才覆盖。还原度重试与 argos
+    // 逐行救援共用这一份「校验 + 覆盖」代码，不再各抄一段。
+    const repairBad = async (indices, translateFn) => {
+      if (indices.length === 0) return 0
+      const repaired = await translateFn(indices.map((index) => translatable[index].body))
+      let fixed = 0
+      indices.forEach((index, position) => {
+        const candidate = String(repaired[position] ?? '')
+        if (!isUntranslated(translatable[index], candidate, placeholder)) {
+          results[index] = candidate
+          fixed += 1
+        }
+      })
+      return fixed
+    }
+    // 未翻译行扫描（碎片路径行除外）：缺占位符 / 原样吐回 / 空输出。
+    const untranslatedIdx = () => {
+      const bad = []
+      translatable.forEach((entry, index) => {
+        if (!fragSet.has(entry) && isUntranslated(entry, results[index], placeholder)) bad.push(index)
+      })
+      return bad
+    }
     // 还原度重试：占位符被改写 / 原封不动吐回 / 空输出的行，单独再译一次；
     // 仍失败才回退原文。目标是减少「没翻译出来」的行，而不是放松幻觉防线。
-    const isUntranslated = (entry, result) => {
-      const intact = entry.tokens.every((_token, tokenIndex) => result.includes(`XCODEX${tokenIndex}X`))
-      if (!intact) return true
-      const trimmed = String(result).trim()
-      return trimmed === '' || trimmed === String(entry.body).trim()
-    }
-    const badIdx = []
-    translatable.forEach((entry, index) => {
-      if (!fragSet.has(entry) && isUntranslated(entry, results[index])) badIdx.push(index)
-    })
-    if (badIdx.length > 0) {
-      const retry = await worker.translate(badIdx.map((index) => translatable[index].body), options)
-      badIdx.forEach((index, position) => {
-        const candidate = String(retry[position] ?? '')
-        if (!isUntranslated(translatable[index], candidate)) results[index] = candidate
-      })
-    }
+    await repairBad(untranslatedIdx(), (bodies) => worker.translate(bodies, options))
     // 逐行 argos 救援（仅 llama 主路径 + zh 目标）：小模型的原样回显 / 占位符幻觉是
     // 质量天花板，同提示词重试往往救不回；argos 整句翻译在这些骨架行上更稳
     //（占位符串作为 OOV 原样透传）。argos 不可用或救援仍失败才回退原文行。
     if (engineId === 'llama' && target === 'zh') {
-      const stillBad = []
-      translatable.forEach((entry, index) => {
-        if (fragSet.has(entry)) return
-        if (isUntranslated(entry, results[index])) stillBad.push(index)
-      })
-      if (stillBad.length > 0) {
-        const argos = await this._resolveArgos()
-        if (argos) {
-          try {
-            const rescued = await argos.translate(
-              stillBad.map((index) => translatable[index].body),
-              { signal, timeoutMs: this.config.timeoutMs },
-            )
-            stillBad.forEach((index, position) => {
-              const candidate = String(rescued[position] ?? '')
-              if (!isUntranslated(translatable[index], candidate)) results[index] = candidate
-            })
-          } catch (err) {
-            this._debugLog(`per-line argos rescue failed: ${err?.message || err}`)
-          }
+      const argos = await this._resolveArgos()
+      if (argos) {
+        try {
+          await repairBad(untranslatedIdx(), (bodies) => argos.translate(bodies, { signal, timeoutMs: this.config.timeoutMs }))
+        } catch (err) {
+          this._debugLog(`per-line argos rescue failed: ${err?.message || err}`)
         }
       }
     }
     const outLines = translatable.map((entry, index) => {
       if (fragSet.has(entry)) return results[index]
-      const intact = entry.tokens.every((_token, tokenIndex) => results[index].includes(`XCODEX${tokenIndex}X`))
-      return intact ? results[index] : entry.body
+      return isIntact(entry, results[index], placeholder) ? results[index] : entry.body
     })
     // 缓存回写：只写通过完整性校验且不同于原文的行；超容量淘汰最旧。
     translatable.forEach((entry, index) => {
@@ -561,7 +554,7 @@ export default class OfflineTranslator extends Service {
       const value = String(outLines[index] ?? '')
       const trimmed = value.trim()
       if (!trimmed || trimmed === entry.body.trim()) return
-      if (!entry.tokens.every((_token, tokenIndex) => value.includes(`XCODEX${tokenIndex}X`))) return
+      if (!isIntact(entry, value, placeholder)) return
       const key = cacheKey(entry.body)
       cache.delete(key)
       cache.set(key, value)
@@ -572,8 +565,8 @@ export default class OfflineTranslator extends Service {
     const outPerTextBlock = texts.map((block) => block.lines.map(() => {
       const entry = protectedLines[pCursor]
       pCursor += 1
-      if (isProtectedOnly(entry.body)) return restoreLine(entry.body, entry.prefix, entry.tokens, { mergeCjkGap })
-      return restoreLine(outLines[outCursor++], entry.prefix, entry.tokens, { mergeCjkGap })
+      if (isProtectedOnly(entry.body, placeholder)) return restoreLine(entry.body, entry.prefix, entry.tokens, { mergeCjkGap, style: placeholder })
+      return restoreLine(outLines[outCursor++], entry.prefix, entry.tokens, { mergeCjkGap, style: placeholder })
     }))
     return assembleMarkdown(blocks, outPerTextBlock, this._showEnglish())
   }
@@ -636,7 +629,7 @@ export default class OfflineTranslator extends Service {
       const worker = await this._resolveLlama()
       if (worker) {
         try {
-          return await this._translateWholeSentence(worker, spec.text, combined, { targetLang: targetCode, engineId: 'llama' })
+          return await this._translateWholeSentence(worker, spec.text, combined, { targetLang: targetCode, engineId: 'llama', placeholder: this._llamaModelEntry().placeholder ?? DEFAULT_PLACEHOLDER })
         } catch (err) {
           this._debugLog(`llama translate failed, falling back: ${err?.message || err}`)
           if (!isChineseTarget(targetCode)) {

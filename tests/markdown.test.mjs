@@ -7,7 +7,11 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { register } from 'node:module'
-import { splitBlocks, protectLine, restoreLine, assembleMarkdown, isProtectedOnly, PROTECT_RULES } from '../lib/markdown.js'
+import {
+  DEFAULT_PLACEHOLDER, assembleMarkdown, fillFragments, isIntact, isProtectedOnly, isUntranslated,
+  makePlaceholder, placeholderParts, placeholderStyle, placeholderRe, protectLine, restoreLine,
+  splitBlocks, PROTECT_RULES,
+} from '../lib/markdown.js'
 
 register(new URL('./stubs/peer-loader.mjs', import.meta.url))
 const { default: OfflineTranslator } = await import('../index.js')
@@ -199,4 +203,33 @@ test('PROTECT_RULES 注册表：顺序即替换优先级，追加规则不改 pr
   let body = 'see `foo` and **bar** at https://x.dev/a and docs/x'
   for (const rule of PROTECT_RULES) body = rule.apply(body, tokens)
   assert.deepEqual(tokens, ['`foo`', '**bar**', 'https://x.dev/a'])
+})
+
+test('占位符形态：brace/angle 保护与还原往返', () => {
+  const brace = protectLine('run D:\\tools\\a.bat now', { style: 'brace' })
+  assert.equal(brace.body, 'run {0} now')
+  assert.deepEqual(brace.tokens, ['D:\\tools\\a.bat'])
+  assert.equal(restoreLine('执行 {0} 现在', brace.prefix, brace.tokens, { style: 'brace' }), '执行 D:\\tools\\a.bat 现在')
+  const angle = protectLine('open https://x.dev/a now', { style: 'angle' })
+  assert.ok(angle.body.includes('<0>'), angle.body)
+  assert.equal(restoreLine('打开 <0> 现在', angle.prefix, angle.tokens, { style: 'angle' }), '打开 https://x.dev/a 现在')
+  // 补空格仅 codex 形态：token 贴字母数字时插空格；brace 天然隔离不插。
+  const codexPad = protectLine('see`foo` now', {})
+  assert.ok(codexPad.body.includes('see XCODEX0X'), codexPad.body)
+  const bracePad = protectLine('see`foo` now', { style: 'brace' })
+  assert.equal(bracePad.body, 'see{0} now')
+})
+
+test('占位符形态：isIntact/isUntranslated/placeholderParts 随形态', () => {
+  const prot = protectLine('run D:\\a\\b now', { style: 'brace' })
+  assert.ok(isIntact(prot, '执行 {0} 完成', 'brace'))
+  assert.ok(isUntranslated(prot, prot.body, 'brace'), '原样吐回')
+  assert.ok(isUntranslated(prot, 'XCODEX0X done', 'brace'), '错形态缺 token')
+  assert.deepEqual(placeholderParts('a{0}b {1} c', 'brace'), ['a', '{0}', 'b ', '{1}', ' c'])
+  assert.equal(makePlaceholder(3, 'angle'), '<3>')
+  assert.equal(makePlaceholder(3, 'nope'), 'XCODEX3X', '未知名回退默认')
+  assert.equal(placeholderStyle('nope'), placeholderStyle(DEFAULT_PLACEHOLDER))
+  assert.ok(placeholderRe('bracket').test('[[7]]'))
+  // 碎片路径随形态：占位段跳过、碎片词过 lookup。
+  assert.equal(fillFragments('{0} 检查 scripts 吧', (w) => (w === 'scripts' ? '脚本' : w), 'brace'), '{0} 检查 脚本 吧')
 })

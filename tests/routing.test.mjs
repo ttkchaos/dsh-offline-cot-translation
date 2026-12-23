@@ -5,6 +5,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { register } from 'node:module'
+import { getLlamaModel } from '../lib/llama-models.js'
+import { makePlaceholder } from '../lib/markdown.js'
 
 register(new URL('./stubs/peer-loader.mjs', import.meta.url))
 const { default: OfflineTranslator } = await import('../index.js')
@@ -50,7 +52,9 @@ test('auto + llama 开启：按 targetLanguage 送译，非中文目标不占位
   assert.equal(calls[0].options.targetLanguage, 'ja')
   // 非中文目标不再把中文片段占位：整行送译；强调仍受保护。
   assert.ok(calls[0].lines[0].includes('中文'), calls[0].lines[0])
-  assert.ok(calls[0].lines[0].includes('XCODEX0X'), calls[0].lines[0])
+  // 占位形态跟模型条目走（当前 qwen = brace）。
+  const token = makePlaceholder(0, getLlamaModel(inst.config.llamaModel).placeholder)
+  assert.ok(calls[0].lines[0].includes(token), calls[0].lines[0])
   assert.ok(out.includes('[ja]'), out)
   assert.ok(out.includes('**world**'), out)
 })
