@@ -7,7 +7,7 @@ register(new URL('../tests/stubs/peer-loader.mjs', import.meta.url))
 const { default: OfflineTranslator } = await import('../index.js')
 
 const PLUGIN_DIR = join(process.cwd())
-const python = await resolveArgosPython({ pluginDir: PLUGIN_DIR })
+const python = await resolveArgosPython({ runtimeRoot: PLUGIN_DIR })
 const worker = new ArgosWorker({ python, script: join(PLUGIN_DIR, 'python', 'worker.py') })
 await worker.ensureReady()
 

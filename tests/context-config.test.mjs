@@ -17,6 +17,7 @@ function makeInstance(config = {}, overrides = {}) {
     ...config,
   }
   inst._debugLog = () => {}
+  inst.runtimeRoot = '' // 绕过构造器的测试实例：探测类调用按空根目录处理
   Object.assign(inst, overrides)
   return inst
 }

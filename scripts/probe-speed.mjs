@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { ArgosPool, ArgosWorker, resolveArgosPython } from '../lib/argos.js'
 
 const PLUGIN_DIR = join(process.cwd())
-const python = await resolveArgosPython({ pluginDir: PLUGIN_DIR })
+const python = await resolveArgosPython({ runtimeRoot: PLUGIN_DIR })
 if (!python) { console.log('no python'); process.exit(1) }
 
 const LINES = []

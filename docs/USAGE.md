@@ -34,10 +34,12 @@
 
 ## 卸载
 
-删除插件目录带走 `runtime/`（llama 运行时与模型、argos embed）与 `.cache/`；argos 模型文件在
+删除插件目录只带走代码；llama 运行时/模型、argos embed 与下载缓存在**持久运行时目录**
+`<profile>/data/dsh-offline-cot-translation/runtime`（`llamaDir` 可配置），卸载保留、重装不重下模型。
+argos 模型文件在
 `%USERPROFILE%\.local\share\argos-translate`（mac/Linux `~/.local/share/argos-translate`），旧版 venv 在
 `%LOCALAPPDATA%\dsh-argos`（mac/Linux `~/.dsh-argos`）。卸载后跑一次
-`scripts\uninstall-cleanup.ps1`（或 `scripts\uninstall-cleanup.sh`）清理全部位置。
+`scripts\uninstall-cleanup.ps1`（或 `scripts\uninstall-cleanup.sh`）清理全部位置（含持久运行时目录）。
 
 第三方组件许可声明见仓库根目录 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。
 

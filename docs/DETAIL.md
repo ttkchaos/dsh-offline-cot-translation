@@ -86,8 +86,10 @@
 | `hy-mt3-1.8b`（默认） | `Hy-MT3-1.8B-Q4_K_M.gguf` | 1,348,432,160 B ≈ 1.35GB | Apache-2.0 | 腾讯混元翻译模型，102 语种，术语/格式指令强 |
 | `qwen3-0.6b` | `Qwen3-0.6B-Q4_K_M.gguf` | 396,705,472 B ≈ 397MB | Apache-2.0 | 轻量通用小模型，便于验证链路/低配环境 |
 
-- 运行时位置：`runtime/llama/bin/llama-server(.exe)`（共享，钉 llama.cpp `b13642` CPU 构建，
-  约 28MB zip，`gh-proxy.com` 镜像直连优先、GitHub Release 作回退）；模型在 `runtime/llama/models/<file>`，可并存。
+- 运行时位置：**持久运行时目录** `<runtimeRoot>/llama/bin/llama-server(.exe)`（共享，钉 llama.cpp `b13642` CPU 构建，
+  约 28MB zip，`gh-proxy.com` 镜像直连优先、GitHub Release 作回退）；模型在 `<runtimeRoot>/llama/models/<file>`，可并存。
+  `<runtimeRoot>` = `llamaDir` 显式配置 > 上溯 `cordis.patch.yml` 取 `<profile>/data/dsh-offline-cot-translation/runtime`
+  > 回退插件目录 `runtime/`（`lib/llama-install.js` 的 `resolveRuntimeRoot`；旧插件目录 runtime 存在时自动迁移）。
 - 插件页逐模型提供「下载 / 删除」（两步确认）与「使用此模型」切换；下载完成后自动把 `llamaModel` 切到该模型
   并按该模型自己的上下文启动 llama-server；删除只删模型文件（列表档位保留可重下），若删的是当前使用模型且
   本地还有其它已装模型则自动切到下一个。动作走 `modelAction` volatile 触发器：
@@ -111,8 +113,9 @@
 | `llamaModel` | `hy-mt3-1.8b` | 当前使用的 llama 模型 id（volatile；本地多模型切换） |
 | `llamaContexts` | `{}` | 各模型上下文大小 JSON 映射 `{"模型id": token数}`（volatile；缺省用模型 defaultContext） |
 | `targetLanguage` | `zh` | 目标语言码（volatile；102 语种表内代码/别名） |
-| `llamaServerPath` | 空 | 显式指定 llama-server；留空用 `runtime/llama/bin/` |
-| `llamaModelPath` | 空 | 显式指定 GGUF；留空用 `runtime/llama/models/<模型文件>` |
+| `llamaServerPath` | 空 | 显式指定 llama-server；留空用持久运行时目录 `llama/bin/` |
+| `llamaModelPath` | 空 | 显式指定 GGUF；留空用持久运行时目录 `llama/models/<模型文件>` |
+| `llamaDir` | 空 | 持久运行时目录（模型/二进制/缓存）；默认 `<profile>/data/dsh-offline-cot-translation/runtime`，卸载不删、重装复用 |
 | `llamaTimeoutMs` | `120000` | llama 单行请求超时（毫秒） |
 | `llamaThreads` | `0` | llama-server CPU 线程数；0 自适应 |
 | `llamaParallel` | `0` | llama-server 并行槽数（-np）；0 = 按空余内存自动推荐（4/2/1）；worker 重启时生效 |
@@ -130,7 +133,7 @@
 ## argos 兜底环境准备（可选）
 
 ```powershell
-pwsh -File scripts\setup-argos.ps1        # Windows：自带 embeddable 运行时建在 <插件目录>\runtime\python-embed
+pwsh -File scripts\setup-argos.ps1        # Windows：自带 embeddable 运行时建在持久目录 <runtimeRoot>\python-embed
 ```
 
 ```bash
@@ -181,8 +184,10 @@ cordis 把服务实例的方法绑定到 proxy 上派发；V8 对类私有成员
 ## 卸载与恢复
 
 - 卸载：`plugin_manager remove_bundle`（target = `@local/dsh-offline-cot-translation`）；
-- 插件目录内 `runtime/`（llama 二进制与模型、argos embed）与 `.cache/` 随目录清理；argos 模型真身在
-  `%USERPROFILE%\.local\share\argos-translate`，卸载后跑一次 `scripts/uninstall-cleanup.{ps1,sh}`；
+- 插件目录内 `runtime/`（llama 二进制与模型、argos embed）与 `.cache/` 随目录清理；**持久运行时目录
+  `<profile>/data/dsh-offline-cot-translation/{runtime,.cache}` 卸载保留、重装复用**（彻底清空跑清理脚本）；
+  argos 模型真身在 `%USERPROFILE%\.local\share\argos-translate`，卸载后跑一次 `scripts/uninstall-cleanup.{ps1,sh}`
+  （脚本含持久目录目标：上溯 `cordis.patch.yml` 定位）；
 - **完整兜底**：llama-server 的 PID 记录在 `runtime/llama/llama-server.pid`（`lib/llama.js` 的
   `sweepStaleLlamaServer`）——插件启动与每次拉起前先清扫宿主崩溃残留的孤儿进程（tasklist/ps
   核进程名防 pid 复用误杀）；权重下载路径按 sha256 校验（`LLAMA_MODEL_SHA256`），失配自动重下；

@@ -23,7 +23,7 @@ import * as Schemastery from '@deepseek-ai/schemastery'
 import { isChineseDominant } from './lib/lang.js'
 import { ArgosPool, isPythonPathForm, resolveArgosPython } from './lib/argos.js'
 import { LlamaWorker, sweepStaleLlamaServer } from './lib/llama.js'
-import { ensureLlamaRuntime, llamaPaths, probeInstalledMap, probeLlamaInstalled, removeLlamaModel, resolveLlamaPaths } from './lib/llama-install.js'
+import { ensureLlamaRuntime, llamaPaths, migrateRuntimeInto, probeInstalledMap, probeLlamaInstalled, removeLlamaModel, resolveLlamaPaths, resolveRuntimeRoot } from './lib/llama-install.js'
 import { DEFAULT_LLAMA_MODEL_ID, LLAMA_MODELS, recommendLlamaParallel, resolveLlamaModel } from './lib/llama-models.js'
 import { DEFAULT_TARGET, isChineseTarget, normalizeLanguageCode, usesCjkScript } from './lib/languages.js'
 import { DEFAULT_PLACEHOLDER, assembleMarkdown, fillFragments, isIntact, isProtectedOnly, isUntranslated, placeholderParts, placeholderStyle, protectLine, restoreLine, splitBlocks } from './lib/markdown.js'
@@ -119,9 +119,11 @@ export default class OfflineTranslator extends Service {
     uiLang: z.string().default('auto').volatile()
       .description('插件设置卡界面语言：auto=跟随系统浏览器语言；zh/en=手动固定（volatile 持久，切换即时生效）。'),
     llamaServerPath: z.string().default('')
-      .description('显式指定 llama-server 可执行文件；留空使用插件自带 runtime\\llama 下自动下载的二进制。'),
+      .description('显式指定 llama-server 可执行文件；留空使用持久运行时目录 llama/bin 下自动下载的二进制。'),
     llamaModelPath: z.string().default('')
-      .description('显式指定 GGUF 模型路径；留空使用插件自带 runtime\\llama\\models 下下载的 Hy-MT3 模型。'),
+      .description('显式指定 GGUF 模型路径；留空使用持久运行时目录 llama/models 下下载的模型。'),
+    llamaDir: z.string().default('')
+      .description('持久运行时目录（llama 二进制/模型、python-embed、下载缓存）：默认 <profile>/data/dsh-offline-cot-translation/runtime，跨卸载/重装共享（重装不重下模型，卸载不删）；留空自动定位。'),
     llamaTimeoutMs: z.natural().min(1).max(2_147_483_647).default(120_000)
       .description('llama 单行翻译请求超时（毫秒）；长行推理较慢，独立于 argos 的 timeoutMs。'),
     llamaThreads: z.natural().min(0).max(256).default(0)
@@ -151,6 +153,13 @@ export default class OfflineTranslator extends Service {
   constructor(ctx, config) {
     super(ctx, 'translator')
     this.config = config
+    // 持久运行时目录（llamaDir 显式 > profile data 目录 > 插件目录）：git 卸载/重装不清空，
+    // 模型与二进制不重下；旧插件目录内的 runtime 存在时自动迁移过去。
+    this.runtimeRoot = resolveRuntimeRoot(PLUGIN_DIR, config.llamaDir)
+    try {
+      const moved = migrateRuntimeInto(PLUGIN_DIR, this.runtimeRoot)
+      if (moved) this._debugLog(`runtime migrated ${moved.from} -> ${moved.to}`)
+    } catch (error) { this._debugLog(`runtime migration failed: ${error?.message || error}`) }
     this.lifetime = new AbortController()
     this.argosWorker = null
     this.argosCheckedAt = 0
@@ -174,8 +183,8 @@ export default class OfflineTranslator extends Service {
     // 事件通道之外的兜底：直读 yml 的 modelAction 看门狗（见方法注释）。
     this._startActionWatcher()
     // 启动孤儿清扫：宿主崩溃/强杀可能留下上一次的 llama-server（Windows 不随父进程杀子进程）；
-    // PID 记录在 runtime/llama/llama-server.pid（_launch 写入、teardown 移除），先杀残留再等首用拉新。
-    void sweepStaleLlamaServer(join(llamaPaths(PLUGIN_DIR).dir, 'llama-server.pid')).catch(() => {})
+    // PID 记录在持久运行时目录 llama/llama-server.pid（_launch 写入、teardown 移除），先杀残留再等首用拉新。
+    void sweepStaleLlamaServer(join(llamaPaths(this.runtimeRoot).dir, 'llama-server.pid')).catch(() => {})
     // 孤儿清扫（下载/安装子进程）：cmdline 命中本插件目录 + 子进程签名的残留进程杀掉
     // （自己的活子进程按 ppid 豁免；llama-server 另有上面的 pid-file 清扫双保险）。
     try {
@@ -309,7 +318,7 @@ export default class OfflineTranslator extends Service {
     this.argosCheckedAt = now
     const python = await resolveArgosPython({
       explicit: this.config.argosPython || undefined,
-      pluginDir: PLUGIN_DIR,
+      runtimeRoot: this.runtimeRoot,
       probe: probePython,
     })
     if (!python) return null
@@ -342,7 +351,7 @@ export default class OfflineTranslator extends Service {
   /** 指定 llama 模型是否已安装（二进制 + 模型文件完整；仅查文件，不拉起进程）。 */
   _llamaInstalled(modelId = this._llamaModelId()) {
     return probeLlamaInstalled({
-      pluginDir: PLUGIN_DIR,
+      runtimeRoot: this.runtimeRoot,
       serverPath: this.config.llamaServerPath || '',
       modelPath: this.config.llamaModelPath || '',
       modelId,
@@ -351,7 +360,7 @@ export default class OfflineTranslator extends Service {
 
   /** 清单内全部模型的安装态映射 { [modelId]: boolean }。 */
   _llamaInstalledMap() {
-    return probeInstalledMap(PLUGIN_DIR, {
+    return probeInstalledMap(this.runtimeRoot, {
       serverPath: this.config.llamaServerPath || '',
       modelPath: this.config.llamaModelPath || '',
     })
@@ -419,7 +428,7 @@ export default class OfflineTranslator extends Service {
     const modelEntry = entryOverride ?? this._llamaModelEntry()
     if (!this._llamaInstalled(modelEntry.id)) return null
     const paths = resolveLlamaPaths({
-      pluginDir: PLUGIN_DIR,
+      runtimeRoot: this.runtimeRoot,
       serverPath: this.config.llamaServerPath || '',
       modelPath: this.config.llamaModelPath || '',
       modelId: modelEntry.id,
@@ -428,14 +437,14 @@ export default class OfflineTranslator extends Service {
     const worker = new LlamaWorker({
       server: paths.server,
       model: paths.model,
-      pidFile: join(llamaPaths(PLUGIN_DIR).dir, 'llama-server.pid'),
+      pidFile: join(llamaPaths(this.runtimeRoot).dir, 'llama-server.pid'),
       idleMs: this.config.workerIdleMs,
       timeoutMs: this.config.llamaTimeoutMs ?? 120_000,
       ctxSize,
       threads: this.config.llamaThreads || 0,
       parallel: this._llamaParallel(modelEntry),
       // 槽位动作端点（--slot-save-path）启用开关：目录只供每次喂入后 erase 清上下文。
-      slotSavePath: join(llamaPaths(PLUGIN_DIR).dir, 'slot-save'),
+      slotSavePath: join(llamaPaths(this.runtimeRoot).dir, 'slot-save'),
       maxTokens: modelEntry.maxTokens,
       disableThinking: modelEntry.disableThinking,
     })
@@ -816,7 +825,7 @@ export default class OfflineTranslator extends Service {
 
   /** 诊断日志（.gitignore 已忽略 *.log）；排障完可整段删除。 */
   _debugLog(message) {
-    try { appendFileSync(join(PLUGIN_DIR, 'debug.log'), `[${new Date().toISOString()}] ${message}\n`) } catch { /* 诊断日志失败不影响主流程 */ }
+    try { appendFileSync(join(this.runtimeRoot, 'debug.log'), `[${new Date().toISOString()}] ${message}\n`) } catch { /* 诊断日志失败不影响主流程 */ }
   }
 
   /** 推送状态到 volatile（客户端 configForms 订阅可见）；400ms 节流 + 同值去重（按字段独立）。 */
@@ -944,7 +953,7 @@ export default class OfflineTranslator extends Service {
   async _probeModelStatus() {
     let python = null
     try {
-      python = await resolveArgosPython({ explicit: this.config.argosPython || undefined, pluginDir: PLUGIN_DIR, probe: probePython })
+      python = await resolveArgosPython({ explicit: this.config.argosPython || undefined, runtimeRoot: this.runtimeRoot, probe: probePython })
     } catch { /* 探测失败按未就绪处理 */ }
     if (this._setup) return
     // ready 必须真就绪：运行时 python 存在但依赖/模型缺失（或运行时残废）时不能报 ready，
@@ -1105,7 +1114,7 @@ export default class OfflineTranslator extends Service {
     if (this._setup) return
     this._beginSetup()
     const signal = this.lifetime.signal
-    const cacheDir = join(PLUGIN_DIR, '.cache')
+    const cacheDir = join(this.runtimeRoot, '.cache')
     const modelFile = join(cacheDir, MODEL_CACHE_NAME)
     const manual = `manual: save ${MODEL_URL} as ${modelFile} and click install again`
     try {
@@ -1113,7 +1122,7 @@ export default class OfflineTranslator extends Service {
       if (process.platform === 'win32') {
         // 自带 embeddable 运行时：下载 + 解包 + 补 ._pth + 引导 pip + 最小依赖，不依赖系统 python。
         python = await ensureEmbedRuntime({
-          pluginDir: PLUGIN_DIR,
+          runtimeRoot: this.runtimeRoot,
           signal,
           onStatus: (text, pct = 0) => this._setStatus('modelStatus', { phase: 'running', pct, text }),
         })
@@ -1125,7 +1134,7 @@ export default class OfflineTranslator extends Service {
           this._setStatus('modelStatus', { phase: 'no-python', text: 'python not found' }, true)
           return
         }
-        const venv = argosVenvPaths(PLUGIN_DIR)
+        const venv = argosVenvPaths(this.runtimeRoot)
         // venv 存在但 pip 不健康（如删除模型时被并发删掉半个 site-packages）→ 重建。
         if (existsSync(venv.py)) {
           try {
@@ -1153,7 +1162,7 @@ export default class OfflineTranslator extends Service {
           const proxy = detectProxy()
           this._setStatus('modelStatus', { phase: 'running', pct: 0, text: 'downloading model…' })
           await downloadViaLine({
-            pluginDir: PLUGIN_DIR, key: 'model', candidates: MODEL_CANDIDATES, fallback: MODEL_URL,
+            runtimeRoot: this.runtimeRoot, key: 'model', candidates: MODEL_CANDIDATES, fallback: MODEL_URL,
             dest: modelFile, signal, proxy,
             onStatus: (text) => this._setStatus('modelStatus', { phase: 'running', pct: 0, text }),
             onProgress: (done, total) => this._setStatus('modelStatus', { phase: 'running', pct: downloadPct(done, total), text: 'downloading model…' }),
@@ -1183,14 +1192,14 @@ export default class OfflineTranslator extends Service {
     const signal = this.lifetime.signal
     const model = resolveLlamaModel(modelId)
     const manual = (() => {
-      const paths = resolveLlamaPaths({ pluginDir: PLUGIN_DIR, serverPath: this.config.llamaServerPath || '', modelPath: this.config.llamaModelPath || '', modelId: model.id })
+      const paths = resolveLlamaPaths({ runtimeRoot: this.runtimeRoot, serverPath: this.config.llamaServerPath || '', modelPath: this.config.llamaModelPath || '', modelId: model.id })
       return `manual: save ${model.urls[0]} as ${paths.model} and click install again`
     })()
     const installed = this._llamaInstalledMap()
     this._setStatus('llamaStatus', { phase: 'running', model: model.id, pct: 0, text: 'starting…', installed }, true)
     try {
       await ensureLlamaRuntime({
-        pluginDir: PLUGIN_DIR,
+        runtimeRoot: this.runtimeRoot,
         serverPath: this.config.llamaServerPath || '',
         modelPath: this.config.llamaModelPath || '',
         modelId: model.id,
@@ -1236,7 +1245,7 @@ export default class OfflineTranslator extends Service {
       if (this.config.llamaModelPath) {
         throw new Error('llamaModelPath is configured explicitly; remove that file manually')
       }
-      removeLlamaModel(PLUGIN_DIR, model.id)
+      removeLlamaModel(this.runtimeRoot, model.id)
       const installed = this._llamaInstalledMap()
       // 删除的是当前使用模型时，若本地还有其它已装模型则自动切过去；否则保留档位（行仍在，可重新下载）。
       if (this._llamaModelId() === model.id) {

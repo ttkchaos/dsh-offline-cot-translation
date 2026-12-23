@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { downloadModel, downloadViaLine, SLOW_CHECK_MS, SLOW_LINE_BPS } from '../lib/model-install.js'
 
 const noop = () => {}
-const base = { pluginDir: 'x', key: 'k', candidates: ['a', 'b'], fallback: 'b', dest: 'd', onStatus: noop }
+const base = { runtimeRoot: 'x', key: 'k', candidates: ['a', 'b'], fallback: 'b', dest: 'd', onStatus: noop }
 
 test('constants: 2MB/s threshold and 4s observation window', () => {
   assert.equal(SLOW_LINE_BPS, 2 * 1024 * 1024)

@@ -9,6 +9,8 @@
 #   5. %USERPROFILE%\.local\share\argos-translate —— argostranslate 1.11 的模型真身
 #      （settings.package_dirs 的 XDG 路径，不在运行时内；漏删它会让「删除」假成功、
 #      重装检测到已装而跳过下载）。
+#   6. <profile>\data\dsh-offline-cot-translation —— **持久运行时目录**（runtime + .cache）：
+#      卸载保留、重装复用；本脚本是「彻底清空」入口（从插件目录上溯找 cordis.patch.yml）。
 #
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\uninstall-cleanup.ps1
 # 重定向输出时 PowerShell 默认按 OEM 代码页（中文 Windows 为 GBK）编码，Node 侧按 UTF-8 解码会乱码；统一 UTF-8。
@@ -17,6 +19,14 @@
 try { $u8 = New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding = $u8; $OutputEncoding = $u8 } catch {}
 $ErrorActionPreference = 'Stop'
 $PluginDir = Split-Path $PSScriptRoot -Parent
+$Persistent = $null
+$dir = $PluginDir
+for ($i = 0; $i -lt 10 -and $dir; $i += 1) {
+  if (Test-Path (Join-Path $dir 'cordis.patch.yml')) { $Persistent = Join-Path $dir 'data\dsh-offline-cot-translation'; break }
+  $parent = Split-Path $dir -Parent
+  if ($parent -eq $dir) { break }
+  $dir = $parent
+}
 # 运行中的 llama-server 会锁住 runtime\llama\bin\llama-server.exe：先停进程再删文件。
 Get-Process llama-server -ErrorAction SilentlyContinue | Stop-Process -Force
 $targets = @(
@@ -26,6 +36,9 @@ $targets = @(
   (Join-Path $env:LOCALAPPDATA 'dsh-argos'),
   (Join-Path $env:USERPROFILE '.local\share\argos-translate')
 )
+if ($Persistent) {
+  $targets += (Join-Path $Persistent 'runtime'), (Join-Path $Persistent '.cache')
+}
 foreach ($t in $targets) {
   if ($t -and (Test-Path $t)) {
     Remove-Item $t -Recurse -Force

@@ -12,7 +12,7 @@ const { existsSync } = await import('node:fs')
 const PLUGIN_DIR = join(process.cwd())
 const hy = join(PLUGIN_DIR, 'runtime', 'llama', 'models', 'Hy-MT3-1.8B-Q4_K_M.gguf')
 const modelId = existsSync(hy) ? 'hy-mt3-1.8b' : 'qwen3-0.6b'
-const paths = resolveLlamaPaths({ pluginDir: PLUGIN_DIR, modelId })
+  const paths = resolveLlamaPaths({ runtimeRoot: PLUGIN_DIR, modelId })
 if (!existsSync(paths.server) || !existsSync(paths.model)) { console.error('llama server/model missing'); process.exit(1) }
 console.log('model =', paths.model)
 const worker = new LlamaWorker({ server: paths.server, model: paths.model, ctxSize: 16384, parallel: 4, threads: 0, timeoutMs: 120_000, idleMs: 0 })

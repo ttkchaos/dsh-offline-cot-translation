@@ -23,8 +23,11 @@ runs locally — no network and no account at translation time. MIT-licensed.
    the plugin page (Windows also installs an embeddable Python runtime), or run
    `scripts/setup-argos.ps1` / `scripts/setup-argos.sh` manually.
 
-**Uninstall**: delete the plugin directory to remove `runtime/` and `.cache/`; then run the
-cleanup script once (stops llama-server first, then removes the argos model payload):
+**Uninstall**: deleting the plugin directory removes only the code; the llama binary/models,
+the embed Python runtime and the download cache live in a **persistent runtime directory**
+(`<profile>/data/dsh-offline-cot-translation/runtime`, configurable via `llamaDir`) that
+**survives uninstall/reinstall — models are never re-downloaded**. To clear everything, run
+the cleanup script once (stops llama-server first, then removes the argos model payload):
 `powershell -ExecutionPolicy Bypass -File scripts\uninstall-cleanup.ps1` or
 `bash scripts/uninstall-cleanup.sh`.
 On exit or plugin removal, in-flight downloads abort with the service lifecycle; the next
@@ -64,6 +67,7 @@ Configurable on the plugin detail page or in the `offline-translator` row of `co
 | `llamaContexts` | Hy 16384 / Qwen 8192 | per-model context size (2048–32768, split across the parallel slots) |
 | `llamaParallel` | `0` | llama-server parallel slot count (-np); 0 = auto-recommended from free memory (candidates 4/2/1), applied on worker restart |
 | `llamaServerPath` / `llamaModelPath` | empty | point at an existing llama-server / GGUF to skip download |
+| `llamaDir` | empty | persistent runtime directory (models/binaries/cache); default `<profile>/data/dsh-offline-cot-translation/runtime`, kept across uninstall, reused on reinstall |
 | `argosPython` | empty | Python interpreter with argostranslate installed |
 
 Internals, UI structure and hard constraints: [docs/DETAIL.md](docs/DETAIL.md) (Chinese).
