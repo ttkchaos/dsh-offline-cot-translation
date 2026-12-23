@@ -100,9 +100,9 @@ test('removeLlamaModel 只删该模型文件与 .part，保留二进制和其他
 
 test('resolveLlamaPaths：显式 serverPath/modelPath 覆盖默认位置', () => {
   const dir = mkdtempSync(join(tmpdir(), 'llama-resolve-'))
-  const custom = resolveLlamaPaths({ pluginDir: dir, serverPath: 'C:/x/llama-server.exe', modelPath: 'C:/y/m.gguf', modelId: 'qwen3-0.6b' })
-  assert.equal(custom.server, 'C:/x/llama-server.exe')
-  assert.equal(custom.model, 'C:/y/m.gguf')
+  const custom = resolveLlamaPaths({ pluginDir: dir, serverPath: 'custom/llama-server.exe', modelPath: 'custom/m.gguf', modelId: 'qwen3-0.6b' })
+  assert.equal(custom.server, 'custom/llama-server.exe')
+  assert.equal(custom.model, 'custom/m.gguf')
   assert.equal(custom.customServer, true)
   assert.equal(custom.customModel, true)
   const dflt = resolveLlamaPaths({ pluginDir: dir, modelId: 'qwen3-0.6b' })

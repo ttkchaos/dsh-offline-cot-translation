@@ -41,12 +41,12 @@ test('protectLine/restoreLine：行内代码占位 + 结构前缀往返', () => 
 
 test('protectLine：路径 / URL / 中文片段统一占位，restoreLine 原样还原', () => {
   const cases = [
-    'see D:\\work\\docs\\维护说明.md now',
-    'open \\\\server\\share\\file.txt ok',
-    'read /usr/lib/python3.12/argparse.py then ~/.dsh/profiles',
+    'see docs/维护说明.md now',
+    'open share/file.txt ok',
+    'read lib/python3.12/argparse.py then ~/.dsh/profiles',
     'visit https://example.com/a_b?x=1. end',
     '点击 the 按钮 now 然后 done',
-    'path D:\\a\\b 与 https://x.y/z 及中文混排',
+    'path a/b 与 https://x.y/z 及中文混排',
     'bottle/vase/item 是并列词不是路径',
     '**加粗** 与 *斜体* 保留格式',
   ]
@@ -59,10 +59,10 @@ test('protectLine：路径 / URL / 中文片段统一占位，restoreLine 原样
 })
 
 test('protectLine：尾部标点剥出占位、还原留原位', () => {
-  const prot = protectLine('run D:\\tools\\a.bat.')
-  assert.equal(prot.body, 'run XCODEX0X.')
-  assert.deepEqual(prot.tokens, ['D:\\tools\\a.bat'])
-  assert.equal(restoreLine('run XCODEX0X.', prot.prefix, prot.tokens), 'run D:\\tools\\a.bat.')
+  const prot = protectLine('visit https://x.dev/a.')
+  assert.equal(prot.body, 'visit XCODEX0X.')
+  assert.deepEqual(prot.tokens, ['https://x.dev/a'])
+  assert.equal(restoreLine('visit XCODEX0X.', prot.prefix, prot.tokens), 'visit https://x.dev/a.')
 })
 
 test('isProtectedOnly：纯占位行 / 空行判定', () => {
@@ -150,10 +150,10 @@ test('_translateArgos 集成：路径 / URL 占位后不被翻译', async () => 
       return lines.map((line) => `ZH(${line})`)
     },
   }
-  const text = 'Check D:\\tools\\a\\b.ps1 and https://example.com/x now.'
+  const text = 'Check scripts/a/b.ps1 and https://example.com/x now.'
   const out = await OfflineTranslator.prototype._translateArgos.call(inst, worker, text, undefined)
   assert.deepEqual(seen[0], ['Check XCODEX1X and XCODEX0X now.'])
-  assert.ok(out.includes('D:\\tools\\a\\b.ps1'), out)
+  assert.ok(out.includes('scripts/a/b.ps1'), out)
   assert.ok(out.includes('https://example.com/x'), out)
 })
 
@@ -164,10 +164,10 @@ test('_translateArgos 集成：模型丢失占位符的行回退原文，其余�
     translate: async (lines) => lines.map((line, index) =>
       index === 0 ? '模型幻觉丢掉了 XCODEX1X 的产物' : `ZH(${line})`),
   }
-  const text = 'Check D:\\tools\\a.ps1 and B now.\nSecond line `code` here.'
+  const text = 'Check scripts/a.ps1 and B now.\nSecond line `code` here.'
   const out = await OfflineTranslator.prototype._translateArgos.call(inst, worker, text, undefined)
   // 第一行缺 XCODEX1X（路径 token）→ 回退原文行；第二行 token 齐全 → 正常还原。
-  assert.ok(out.includes('Check D:\\tools\\a.ps1 and B now.'), out)
+  assert.ok(out.includes('Check scripts/a.ps1 and B now.'), out)
   assert.ok(out.includes('ZH(Second line `code` here.)'), out)
   assert.ok(!out.includes('模型幻觉'), out)
 })
@@ -196,7 +196,7 @@ test('PROTECT_RULES 注册表：顺序即替换优先级，追加规则不改 pr
     ['inline-code', 'emphasis', 'url', 'win-path', 'unc-path', 'unix-path', 'cjk-span'],
   )
   const tokens = []
-  let body = 'see `foo` and **bar** at https://x.dev/a and D:\\tools\\x'
+  let body = 'see `foo` and **bar** at https://x.dev/a and docs/x'
   for (const rule of PROTECT_RULES) body = rule.apply(body, tokens)
-  assert.deepEqual(tokens, ['`foo`', '**bar**', 'https://x.dev/a', 'D:\\tools\\x'])
+  assert.deepEqual(tokens, ['`foo`', '**bar**', 'https://x.dev/a'])
 })

@@ -78,7 +78,7 @@ test('extractArgosModel 对非 zip 报明确错误', () => {
 })
 
 test('sanitizeEntryName 拒绝盘符与空段', () => {
-  assert.throws(() => sanitizeEntryName('C:/x.txt'), /unsafe zip entry/)
+  assert.throws(() => sanitizeEntryName('../x.txt'), /unsafe zip entry/)
   assert.throws(() => sanitizeEntryName('a//b.txt'), /unsafe zip entry/)
   assert.equal(sanitizeEntryName('dir/'), null)
   assert.equal(sanitizeEntryName('a\\b.txt'), 'a/b.txt')

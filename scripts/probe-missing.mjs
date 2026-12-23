@@ -23,7 +23,7 @@ const TEXT = [
   '2. The worker pool keeps python processes warm for thirty minutes.',
   '3. See https://github.com/ggml-org/llama.cpp/releases for the build.',
   '4. Model files live under `runtime/llama/models` and cache in `.cache`.',
-  '5. This item mixes a path D:\\Temp\\ws and 中文混排检测.',
+  '5. This item mixes a path runtime/ws and 中文混排检测.',
   '6. Sixth item with inline code `llamaContexts` inside it.',
   '7. Seventh item mentioning workerIdleMs and timeoutMs values.',
   '8. Eighth item is plain english without any tokens.',
