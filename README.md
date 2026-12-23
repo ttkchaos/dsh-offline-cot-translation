@@ -15,6 +15,7 @@ llama.cpp 本地推理（Hy-MT3-1.8B / Qwen3-0.6B，102 目标语言）为主路
 
 **卸载**：删除插件目录即带走 `runtime/` 与 `.cache/`；再跑一次清理脚本（先停 llama-server 再删 argos 模型真身）：
 `powershell -ExecutionPolicy Bypass -File scripts\uninstall-cleanup.ps1` 或 `bash scripts/uninstall-cleanup.sh`。
+退出 dsh 或卸载插件时，进行中的下载随服务生命周期中止；下次启动自动清扫强杀残留的下载进程。
 
 ## 使用 / Usage
 

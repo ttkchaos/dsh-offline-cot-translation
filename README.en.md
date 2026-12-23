@@ -24,6 +24,8 @@ runs locally — no network and no account at translation time. MIT-licensed.
 cleanup script once (stops llama-server first, then removes the argos model payload):
 `powershell -ExecutionPolicy Bypass -File scripts\uninstall-cleanup.ps1` or
 `bash scripts/uninstall-cleanup.sh`.
+On exit or plugin removal, in-flight downloads abort with the service lifecycle; the next
+startup sweeps download processes orphaned by a force-killed host.
 
 ## Usage
 

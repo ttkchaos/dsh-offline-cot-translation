@@ -36,6 +36,7 @@ import {
   probeModelInstalled, resolvePackageDataDir, runChild, WARNING_LINE_RE,
   MODEL_CANDIDATES,
 } from './lib/model-install.js'
+import { clearSetupPid, pidAlive, readSetupPid, sweepOrphanPluginChildren, writeSetupPid } from './lib/worker-shared.js'
 
 // 兼容宿主注入(具名 z)与磁盘副本(default 导出)两种形态（与 @local/dsh-diagram 相同约定）。
 const z = Schemastery.z ?? Schemastery.default ?? Schemastery
@@ -174,6 +175,12 @@ export default class OfflineTranslator extends Service {
     // 启动孤儿清扫：宿主崩溃/强杀可能留下上一次的 llama-server（Windows 不随父进程杀子进程）；
     // PID 记录在 runtime/llama/llama-server.pid（_launch 写入、teardown 移除），先杀残留再等首用拉新。
     void sweepStaleLlamaServer(join(llamaPaths(PLUGIN_DIR).dir, 'llama-server.pid')).catch(() => {})
+    // 孤儿清扫（下载/安装子进程）：cmdline 命中本插件目录 + 子进程签名的残留进程杀掉
+    // （自己的活子进程按 ppid 豁免；llama-server 另有上面的 pid-file 清扫双保险）。
+    try {
+      const orphans = sweepOrphanPluginChildren(PLUGIN_DIR)
+      if (orphans.length) this._debugLog(`orphan sweep killed: ${orphans.join(',')}`)
+    } catch (error) { this._debugLog(`orphan sweep error: ${error?.message || error}`) }
     ctx.effect(() => async () => {
       this.lifetime.abort(new Error('OfflineTranslator service disposed'))
       this._stopArgosWorker()
@@ -948,9 +955,10 @@ export default class OfflineTranslator extends Service {
     const phase = ready ? 'ready' : 'missing'
     // 探测不能把「正在下载/删除」压回 missing：文件直写会触发宿主重载，重载后的新实例
     // 看不到旧实例的 _setup，若盲目写 missing 会在下载中途把状态打回去。
+    // 跨进程幻影（宿主强杀、下载已死）由 pid 活性锚识别后放行覆写。
     if (phase !== 'ready') {
       const current = this._currentPhase('modelStatus')
-      if (current === 'running' || current === 'removing') {
+      if ((current === 'running' || current === 'removing') && this._setupOwnerAlive()) {
         this._debugLog(`probe keeps active phase=${current}`)
         return
       }
@@ -961,8 +969,9 @@ export default class OfflineTranslator extends Service {
   /** 启动探测 llama 运行时/各模型安装态（逐模型 installed 映射）。 */
   async _probeLlamaStatus() {
     if (this._setup) return
+    // 同 _probeModelStatus：running/removing 仅当 pid 活性锚确认 owner 仍活才保留。
     const current = this._currentPhase('llamaStatus')
-    if (current === 'running' || current === 'removing') {
+    if ((current === 'running' || current === 'removing') && this._setupOwnerAlive()) {
       this._debugLog(`llama probe keeps active phase=${current}`)
       return
     }
@@ -1028,7 +1037,7 @@ export default class OfflineTranslator extends Service {
       return
     }
     this._debugLog(`setup spawn kind=${kind} exe=${exe} script=${script}`)
-    this._setup = { child }
+    this._beginSetup(child)
     let tail = ''
     let pct = 0
     const onChunk = (chunk) => {
@@ -1044,12 +1053,12 @@ export default class OfflineTranslator extends Service {
     child.stdout.on('data', (chunk) => onChunk(chunk))
     child.stderr.on('data', (chunk) => onChunk(chunk))
     child.on('error', (error) => {
-      this._setup = null
+      this._endSetup()
       this._setStatus('modelStatus', { phase: 'failed', text: `cannot start ${exe}: ${error.message}` }, true)
       this._debugLog(`setup error: ${error?.message || error}`)
     })
     child.on('close', (code) => {
-      this._setup = null
+      this._endSetup()
       this._debugLog(`setup close kind=${kind} code=${code} tail=${JSON.stringify(tail)}`)
       if (code === 0) {
         this.argosCheckedAt = 0 // 下次 translate 立即重新解析 worker
@@ -1059,6 +1068,25 @@ export default class OfflineTranslator extends Service {
         this._setStatus('modelStatus', { phase: 'failed', text: `${exe} exit ${code}: ${tail}` }, true)
       }
     })
+  }
+
+  /** 进入一次安装/下载动作：登记 _setup 并写 pid 文件（跨进程活性锚，见 _setupOwnerAlive）。 */
+  _beginSetup(child = null) { this._setup = { child }; writeSetupPid(PLUGIN_DIR) }
+
+  /** 结束一次安装/下载动作：释放 _setup 并清 pid 记录。 */
+  _endSetup() { this._setup = null; clearSetupPid(PLUGIN_DIR) }
+
+  /**
+   * running/removing 的跨进程活性锚：pid 文件记录发起动作的进程。owner 仍活（含本进程——
+   * 同进程 settings 重载不会杀进行中的动作）→ 动作可能仍在进行；无记录或死 pid = 宿主
+   * 强杀残留 → 清记录并放行 probe 按真实安装态覆写。
+   */
+  _setupOwnerAlive() {
+    const pid = readSetupPid(PLUGIN_DIR)
+    if (pid === null) return false
+    if (pid === process.pid || pidAlive(pid)) return true
+    clearSetupPid(PLUGIN_DIR)
+    return false
   }
 
   /** 跑一个原生子进程（不经 shell）：非 0 退出 reject，尾巴进错误信息（警告行过滤同 ps1 口径，见 runChild 的 tailLine）。 */
@@ -1074,7 +1102,7 @@ export default class OfflineTranslator extends Service {
    */
   async _runModelInstall() {
     if (this._setup) return
-    this._setup = { child: null }
+    this._beginSetup()
     const signal = this.lifetime.signal
     const cacheDir = join(PLUGIN_DIR, '.cache')
     const modelFile = join(cacheDir, MODEL_CACHE_NAME)
@@ -1140,7 +1168,7 @@ export default class OfflineTranslator extends Service {
       this._debugLog(`install failed: ${error?.message || error}`)
       this._setStatus('modelStatus', { phase: 'failed', text: `${String(error?.message || error).slice(0, 120)} | ${manual}` }, true)
     } finally {
-      this._setup = null
+      this._endSetup()
     }
   }
 
@@ -1150,7 +1178,7 @@ export default class OfflineTranslator extends Service {
    */
   async _runLlamaInstall(modelId = '') {
     if (this._setup) return
-    this._setup = { child: null }
+    this._beginSetup()
     const signal = this.lifetime.signal
     const model = resolveLlamaModel(modelId)
     const manual = (() => {
@@ -1189,14 +1217,14 @@ export default class OfflineTranslator extends Service {
       this._debugLog(`llama install failed: ${error?.message || error}`)
       this._setLlamaStatus({ phase: 'failed', model: model.id, text: `${String(error?.message || error).slice(0, 120)} | ${manual}` }, true)
     } finally {
-      this._setup = null
+      this._endSetup()
     }
   }
 
   /** 删除指定 llama 模型文件（保留共享二进制与其他模型）；若常驻进程正在用该模型则先停掉。 */
   async _runLlamaRemove(modelId = '') {
     if (this._setup) return
-    this._setup = { child: null }
+    this._beginSetup()
     const model = resolveLlamaModel(modelId)
     this._setLlamaStatus({ phase: 'removing', model: model.id, pct: 0, text: 'removing…' }, true)
     try {
@@ -1219,7 +1247,7 @@ export default class OfflineTranslator extends Service {
       this._debugLog(`llama remove failed: ${error?.message || error}`)
       this._setLlamaStatus({ phase: 'failed', model: model.id, text: String(error?.message || error).slice(0, 200) }, true)
     } finally {
-      this._setup = null
+      this._endSetup()
     }
   }
 }
