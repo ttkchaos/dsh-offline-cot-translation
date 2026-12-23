@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Offline reasoning translation",
-    "description": "Offline sentence translation of reasoning: llama primary (102 languages), argos fallback (en→zh); optional bilingual output; models downloadable/removable on the plugin page.",
+    "description": "Translates the model's reasoning into Chinese or other languages (102 target languages) on your own machine — download a model and it works fully offline: no network, no account, nothing uploaded.",
     "detail": "docs/USAGE.md"
   },
   "model": {

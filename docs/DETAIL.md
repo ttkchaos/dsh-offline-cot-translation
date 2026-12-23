@@ -107,6 +107,7 @@
 | `timeoutMs` | `30000` | argos 整句超时（毫秒） |
 | `engine` | `llama` | 翻译引擎（volatile）：`llama` llama 主路径（中文目标自动回退兜底）/ `argos` 仅兜底；旧值 `auto` 等同 llama |
 | `showEnglish` | `true` | 双语对照：每段译文下附原文（volatile，即时生效） |
+| `uiLang` | `auto` | 插件设置卡界面语言（volatile）：auto = 跟随浏览器语言 / `zh` 中文 / `en` 英文 |
 | `llamaModel` | `hy-mt3-1.8b` | 当前使用的 llama 模型 id（volatile；本地多模型切换） |
 | `llamaContexts` | `{}` | 各模型上下文大小 JSON 映射 `{"模型id": token数}`（volatile；缺省用模型 defaultContext） |
 | `targetLanguage` | `zh` | 目标语言码（volatile；102 语种表内代码/别名） |

@@ -31,7 +31,8 @@ cleanup script once (stops llama-server first, then removes the argos model payl
   translation) or argos fallback (en→zh only); choosing llama expands the model list and the
   target-language dropdown.
 - **Models**: per-model download/delete with two-step confirm, each with a context-size option
-  (Hy default 16384 / Qwen 8192; the window is split across 4 parallel slots); auto-switch and
+  (Hy default 16384 / Qwen 8192; the window is split across the parallel slots — 4 by default,
+  auto-reduced to 2/1 under low memory); auto-switch and
   start after download; multiple local models may coexist — switch with "Use this model";
   delete removes only the model file.
 - **Translation**: any of 102 target languages, the prompt is rewritten on switch; code fences
@@ -51,11 +52,12 @@ Configurable on the plugin detail page or in the `offline-translator` row of `co
 | --- | --- | --- |
 | `engine` | `llama` | `llama` / `argos` / legacy `auto`; Chinese targets fall back to argos on llama failure |
 | `targetLanguage` | `zh` | target language (Hy-MT3 official 102 languages) |
-| `showEnglish` | `false` | bilingual view toggle |
-| `uiLang` | `zh` | plugin UI language (zh / en) |
+| `showEnglish` | `true` | bilingual view toggle |
+| `uiLang` | `auto` | plugin UI language (auto follows system / zh / en) |
 | `maxTextChars` | `4000` | max characters per translated block |
 | `timeoutMs` | `30000` | per-translation timeout (ms) |
-| `llamaContexts` | Hy 16384 / Qwen 8192 | per-model context size (2048–32768, split across 4 slots) |
+| `llamaContexts` | Hy 16384 / Qwen 8192 | per-model context size (2048–32768, split across the parallel slots) |
+| `llamaParallel` | `0` | llama-server parallel slot count (-np); 0 = auto-recommended from free memory (candidates 4/2/1), applied on worker restart |
 | `llamaServerPath` / `llamaModelPath` | empty | point at an existing llama-server / GGUF to skip download |
 | `argosPython` | empty | Python interpreter with argostranslate installed |
 

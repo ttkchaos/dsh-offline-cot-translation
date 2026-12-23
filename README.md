@@ -19,7 +19,7 @@ llama.cpp 本地推理（Hy-MT3-1.8B / Qwen3-0.6B，102 目标语言）为主路
 ## 使用 / Usage
 
 - 插件详情页选**翻译引擎**：llama（多语言整句翻译）或 argos 兜底（仅 en→zh）；选 llama 展开模型列表与目标语言下拉。
-- **模型**：列表逐模型下载/删除（两步确认），每模型带上下文大小档位（Hy 默认 16384 / Qwen 8192，总窗口按 4 个并行槽均分）；下载完自动切换并启动；本地可多模型共存，「使用此模型」切换；删除只移除模型文件。
+- **模型**：列表逐模型下载/删除（两步确认），每模型带上下文大小档位（Hy 默认 16384 / Qwen 8192，总窗口按并行槽均分——槽数默认 4，低内存自动降 2/1）；下载完自动切换并启动；本地可多模型共存，「使用此模型」切换；删除只移除模型文件。
 - **翻译**：目标语言 102 语种任选，提示词随切换自动重写；代码围栏原样透传，行内代码 / URL / 路径占位保护后再送译，Markdown 结构保持不变；中文目标额外保护中文片段并合并 CJK 排版空格。
 - **双语对照**：设置里 `showEnglish` 开关，译文下附原文。
 - **兜底行为**：llama 不可用或失败时中文目标自动回退 argos；`engine: argos` 为仅兜底模式。
@@ -33,11 +33,11 @@ llama.cpp 本地推理（Hy-MT3-1.8B / Qwen3-0.6B，102 目标语言）为主路
 | --- | --- | --- |
 | `engine` | `llama` | `llama` / `argos` / 旧值 `auto`；llama 失败时中文目标回退 argos |
 | `targetLanguage` | `zh` | 目标语言（Hy-MT3 官方 102 语种） |
-| `showEnglish` | `false` | 双语对照开关 |
-| `uiLang` | `zh` | 插件界面语言（中 / 英） |
+| `showEnglish` | `true` | 双语对照开关 |
+| `uiLang` | `auto` | 插件界面语言（auto = 跟随系统 / zh / en） |
 | `maxTextChars` | `4000` | 单块送译的最大字符数 |
 | `timeoutMs` | `30000` | 单次翻译超时（毫秒） |
-| `llamaContexts` | Hy 16384 / Qwen 8192 | 每模型上下文档位（2048–32768，4 槽均分） |
+| `llamaContexts` | Hy 16384 / Qwen 8192 | 每模型上下文档位（2048–32768，按并行槽均分） |
 | `llamaParallel` | `0` | llama-server 并行槽数（-np）；0 = 按空余内存自动推荐（候选 4/2/1），worker 重启时生效 |
 | `llamaServerPath` / `llamaModelPath` | 空 | 指向已有 llama-server / GGUF，跳过下载 |
 | `argosPython` | 空 | 已装 argostranslate 的 Python 解释器 |

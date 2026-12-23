@@ -40,7 +40,7 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------ 文案
     var ZH = {
       title: '离线翻译设置',
-      hint: 'llama 整句翻译为主，argos 兜底（仅 en→zh）；模型可下载/删除并配置上下文大小。',
+      hint: '把模型的思考内容译成中文或其它语言——下载模型后就在本机运行，不联网、不上传内容。',
       saved: '已保存',
       failed: '保存失败',
       loading: '正在读取配置…',
@@ -60,7 +60,7 @@ window.__ModuleLoader__.load({
       targetHint: '非中文目标仅 llama 支持。',
       argosOnlyHint: '兜底仅支持 en→zh；其它语言请用 llama。',
       llamaModelsTitle: 'llama 整句模型',
-      llamaModelsHint: '上下文大小按模型独立配置（总窗口，4 个并行翻译槽均分）；下载完自动启用；删除只移除模型文件。',
+      llamaModelsHint: '每个模型可单独设置上下文大小：数值越大，能翻译的思考内容越长，占用的内存也越多。下载完自动启用；删除只移除模型文件。',
       contextLabel: '上下文大小',
       weightsLabel: '权重',
       bufferLabel: '推理缓冲',
@@ -87,7 +87,7 @@ window.__ModuleLoader__.load({
     }
     var EN = {
       title: 'Offline translation settings',
-      hint: 'llama is primary; argos is the en→zh fallback. Models download/remove with per-model context size.',
+      hint: 'Translates the reasoning content into Chinese or other languages — download a model and everything runs on your own machine.',
       saved: 'Saved',
       failed: 'Save failed',
       loading: 'Loading configuration…',
@@ -107,7 +107,7 @@ window.__ModuleLoader__.load({
       targetHint: 'Non-Chinese targets require llama.',
       argosOnlyHint: 'Fallback is en→zh only; use llama for other languages.',
       llamaModelsTitle: 'llama sentence models',
-      llamaModelsHint: 'Context size is per model (total window, shared by 4 parallel slots); downloads auto-activate; removing deletes only the model file.',
+      llamaModelsHint: 'Set a context size per model: larger values translate longer reasoning but use more RAM. Downloads activate automatically; removing deletes only the model file.',
       contextLabel: 'Context size',
       weightsLabel: 'weights',
       bufferLabel: 'buffer',

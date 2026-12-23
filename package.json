@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "license": "MIT",
-  "description": "把模型的思考内容离线翻译成中文或其他语言：llama.cpp（Hy-MT3-1.8B，102 语种，可在插件页开关/切换语言/下载删除模型）+ argos 整句兜底；支持双语对照。 · Translates the model's reasoning offline into Chinese or other languages with llama.cpp/Hy-MT3 plus an argos fallback; fully offline — no network, no account.",
+  "description": "把模型的思考内容离线翻译成中文或其他语言：下载模型后就在本机推理，不联网、不需要账号、不上传内容；可在译文下附原文对照。 · Translates the model's reasoning offline into Chinese or other languages — download a model and everything runs on this machine; no network, no account, nothing uploaded; optional bilingual output.",
   "type": "module",
   "main": "index.js",
   "icon": "./icon.svg",
