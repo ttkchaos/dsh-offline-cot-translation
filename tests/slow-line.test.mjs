@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { downloadViaLine, SLOW_CHECK_MS, SLOW_LINE_BPS } from '../lib/model-install.js'
+import net from 'node:net'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { downloadModel, downloadViaLine, SLOW_CHECK_MS, SLOW_LINE_BPS } from '../lib/model-install.js'
 
 const noop = () => {}
 const base = { pluginDir: 'x', key: 'k', candidates: ['a', 'b'], fallback: 'b', dest: 'd', onStatus: noop }
@@ -60,6 +64,36 @@ test('zero-byte stall inside the window counts as slow', async () => {
     cacheWrite: noop,
   })
   assert.deepEqual(calls, ['a', 'b'])
+})
+
+test('downloadModel: mid-stream abort settles (pipe no longer hangs on destroyed socket)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dlm-'))
+  // 模拟 singleGet 的产物：已收 1000 字节后静默的 socket；abort 时 destroy（与 singleGet 一致）。
+  let srvSock = null
+  const srv = net.createServer((s) => { srvSock = s; s.write('x'.repeat(1000)) })
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve))
+  const connected = new Promise((resolve) => srv.once('connection', () => resolve()))
+  try {
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 150)
+    const cli = net.connect(srv.address().port, '127.0.0.1')
+    const get = async () => {
+      await connected
+      ac.signal.addEventListener('abort', () => srvSock.destroy(), { once: true })
+      return { status: 200, socket: srvSock, total: 100000 }
+    }
+    const t0 = Date.now()
+    await assert.rejects(
+      downloadModel({ url: 'https://x/f', dest: join(dir, 'f.bin'), signal: ac.signal, get }),
+      /incomplete download|empty response body/,
+    )
+    assert.ok(Date.now() - t0 < 3000, 'abort should settle the pipe promise')
+    cli.destroy()
+  } finally {
+    srv.close()
+    srvSock?.destroy()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('hard first-line error also falls through to the probe', async () => {
