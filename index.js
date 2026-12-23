@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 import { Service } from '@deepseek-ai/cordis'
 import * as Schemastery from '@deepseek-ai/schemastery'
 import { isChineseDominant } from './lib/lang.js'
-import { ArgosPool, resolveArgosPython } from './lib/argos.js'
+import { ArgosPool, isPythonPathForm, resolveArgosPython } from './lib/argos.js'
 import { LlamaWorker, sweepStaleLlamaServer } from './lib/llama.js'
 import { ensureLlamaRuntime, llamaPaths, probeInstalledMap, probeLlamaInstalled, removeLlamaModel, resolveLlamaPaths } from './lib/llama-install.js'
 import { DEFAULT_LLAMA_MODEL_ID, LLAMA_MODELS, recommendLlamaParallel, resolveLlamaModel } from './lib/llama-models.js'
@@ -32,7 +32,8 @@ import { patchModelStatus } from './lib/status-file.js'
 import { detectProxy } from './lib/net-lines.js'
 import {
   ARGOS_DEPS, MODEL_CACHE_NAME, MODEL_URL, PIP_MIRROR, argosVenvPaths,
-  downloadModel, ensureEmbedRuntime, extractArgosModel, pickDownloadLine, probeModelInstalled, resolvePackageDataDir,
+  cleanOutputLine, downloadPct, downloadViaLine, ensureEmbedRuntime, extractArgosModel,
+  probeModelInstalled, resolvePackageDataDir, runChild, WARNING_LINE_RE,
   MODEL_CANDIDATES,
 } from './lib/model-install.js'
 
@@ -79,7 +80,7 @@ export { parseSetupProgress }
 /** python 候选探测：路径形态查存在性；PATH 名字实测能否 import argostranslate。 */
 async function probePython(exe) {
   if (!exe) return null
-  if (/[\\/]/.test(exe) || /\.exe$/.test(exe)) return existsSync(exe) ? exe : null
+  if (isPythonPathForm(exe)) return existsSync(exe) ? exe : null
   const ok = await new Promise((resolve) => {
     const child = spawn(exe, ['-c', 'import argostranslate'], { stdio: 'ignore', windowsHide: true })
     child.on('error', () => resolve(false))
@@ -87,9 +88,6 @@ async function probePython(exe) {
   })
   return ok ? exe : null
 }
-
-/** 状态文字过滤：警告行不显示（WARNING: / UserWarning: / warn: 等），错误行保留。 */
-const WARNING_LINE_RE = /^\s*(?:警告|警示|(?:[A-Za-z_]+)?warning)\s*[:：]/i
 
 export class TranslationError extends Error {
   constructor(code, message) {
@@ -178,8 +176,8 @@ export default class OfflineTranslator extends Service {
     void sweepStaleLlamaServer(join(llamaPaths(PLUGIN_DIR).dir, 'llama-server.pid')).catch(() => {})
     ctx.effect(() => async () => {
       this.lifetime.abort(new Error('OfflineTranslator service disposed'))
-      this.argosWorker?.stop()
-      this.llamaWorker?.stop()
+      this._stopArgosWorker()
+      this._stopLlamaWorker()
       this._setup?.child?.kill()
       for (const channel of this._statusChannels.values()) {
         if (channel.timer) clearTimeout(channel.timer)
@@ -344,6 +342,23 @@ export default class OfflineTranslator extends Service {
     })
   }
 
+  /** 停掉常驻 llama worker 并重置模型/上下文/重试节流三元组（切模型 / 删模型 / 切引擎 / dispose）。 */
+  _stopLlamaWorker() {
+    if (!this.llamaWorker) return
+    this.llamaWorker.stop()
+    this.llamaWorker = null
+    this.llamaWorkerModelId = ''
+    this.llamaWorkerCtxSize = 0
+    this.llamaCheckedAt = 0
+  }
+
+  /** 停掉常驻 argos worker 池并重置重试节流（删模型 / dispose）。 */
+  _stopArgosWorker() {
+    this.argosWorker?.stop()
+    this.argosWorker = null
+    this.argosCheckedAt = 0
+  }
+
   /** 引擎/模型/上下文变化后主动回收常驻进程，释放内存与端口（下次使用重拉）。 */
   _maybeStopLlama() {
     if (!this.llamaWorker) return
@@ -352,11 +367,7 @@ export default class OfflineTranslator extends Service {
       && this._llamaModelId() === modelId
       && this._contextForModel(modelId) === this.llamaWorkerCtxSize
     if (keep) return
-    this.llamaWorker.stop()
-    this.llamaWorker = null
-    this.llamaWorkerModelId = ''
-    this.llamaWorkerCtxSize = 0
-    this.llamaCheckedAt = 0
+    this._stopLlamaWorker()
   }
 
   /**
@@ -1002,9 +1013,7 @@ export default class OfflineTranslator extends Service {
       : (win ? 'setup-argos.ps1' : 'setup-argos.sh'))
     if (removing) {
       // 先停常驻 worker，避免运行时文件被运行中的进程占用；下次 translate 重新探测。
-      this.argosWorker?.stop()
-      this.argosWorker = null
-      this.argosCheckedAt = 0
+      this._stopArgosWorker()
     }
     const argv = win
       ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]
@@ -1024,7 +1033,7 @@ export default class OfflineTranslator extends Service {
     let pct = 0
     const onChunk = (chunk) => {
       for (const line of String(chunk).split(/\r?\n/)) {
-        const trimmed = line.replace(/\x1b\[[0-9;]*m/g, '').trim()
+        const trimmed = cleanOutputLine(line)
         // 警告行（pip / PowerShell Write-Warning / Python *Warning:）不进状态文字，避免误导用户；错误行仍保留。
         if (trimmed && !WARNING_LINE_RE.test(trimmed)) tail = trimmed.slice(-200)
         const parsed = parseSetupProgress(trimmed)
@@ -1052,25 +1061,9 @@ export default class OfflineTranslator extends Service {
     })
   }
 
-  /** 跑一个原生子进程（不经 shell）：非 0 退出 reject，尾巴进错误信息（警告行过滤同 ps1 口径）。 */
+  /** 跑一个原生子进程（不经 shell）：非 0 退出 reject，尾巴进错误信息（警告行过滤同 ps1 口径，见 runChild 的 tailLine）。 */
   _runChild(exe, args, options = {}) {
-    return new Promise((resolve, reject) => {
-      let child
-      try { child = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }) }
-      catch (error) { reject(error); return }
-      let tail = ''
-      const cap = (chunk) => {
-        for (const line of String(chunk).split(/\r?\n/)) {
-          const trimmed = line.replace(/\x1b\[[0-9;]*m/g, '').trim()
-          if (trimmed && !WARNING_LINE_RE.test(trimmed)) tail = trimmed.slice(-200)
-        }
-      }
-      child.stdout.on('data', cap)
-      child.stderr.on('data', cap)
-      options.signal?.addEventListener('abort', () => child.kill(), { once: true })
-      child.on('error', reject)
-      child.on('close', (code) => code === 0 ? resolve() : reject(new Error(`${exe} exit ${code}: ${tail}`)))
-    })
+    return runChild(exe, args, { ...options, tailLine: (line) => !WARNING_LINE_RE.test(line) })
   }
 
   /**
@@ -1129,18 +1122,12 @@ export default class OfflineTranslator extends Service {
         if (!existsSync(modelFile)) {
           // 模型线路也走测速选择（modelscope 直连 / hf-mirror / 代理）。
           const proxy = detectProxy()
-          const modelHit = await pickDownloadLine({
-            pluginDir: PLUGIN_DIR, key: 'model', candidates: MODEL_CANDIDATES, fallback: MODEL_URL,
-            proxy, onStatus: (text) => this._setStatus('modelStatus', { phase: 'running', pct: 0, text }),
-          })
           this._setStatus('modelStatus', { phase: 'running', pct: 0, text: 'downloading model…' })
-          await downloadModel({
-            url: modelHit.url, dest: modelFile, signal,
-            proxy: modelHit.via === 'proxy' ? proxy : null,
-            onProgress: (done, total) => {
-              const pct = total > 0 ? Math.min(99, Math.round((done * 100) / total)) : 0
-              this._setStatus('modelStatus', { phase: 'running', pct, text: 'downloading model…' })
-            },
+          await downloadViaLine({
+            pluginDir: PLUGIN_DIR, key: 'model', candidates: MODEL_CANDIDATES, fallback: MODEL_URL,
+            dest: modelFile, signal, proxy,
+            onStatus: (text) => this._setStatus('modelStatus', { phase: 'running', pct: 0, text }),
+            onProgress: (done, total) => this._setStatus('modelStatus', { phase: 'running', pct: downloadPct(done, total), text: 'downloading model…' }),
           })
         }
         if (signal.aborted) return
@@ -1187,10 +1174,7 @@ export default class OfflineTranslator extends Service {
       // 下载完自动切到该模型并启动 llama-server（按该模型自己的上下文大小）。
       await this._writeVolatileConfig('llamaModel', model.id)
       if (this.llamaWorker && (this.llamaWorkerModelId !== model.id || this.llamaWorkerCtxSize !== this._contextForModel(model.id))) {
-        this.llamaWorker.stop()
-        this.llamaWorker = null
-        this.llamaWorkerModelId = ''
-        this.llamaWorkerCtxSize = 0
+        this._stopLlamaWorker()
       }
       this._setLlamaStatus({ phase: 'idle', model: model.id, pct: 100, text: 'model installed' }, true)
       try {
@@ -1217,10 +1201,7 @@ export default class OfflineTranslator extends Service {
     this._setLlamaStatus({ phase: 'removing', model: model.id, pct: 0, text: 'removing…' }, true)
     try {
       if (this.llamaWorker && (this.llamaWorkerModelId === model.id || !this.llamaWorkerModelId)) {
-        this.llamaWorker.stop()
-        this.llamaWorker = null
-        this.llamaWorkerModelId = ''
-        this.llamaWorkerCtxSize = 0
+        this._stopLlamaWorker()
       }
       this.llamaCheckedAt = 0
       if (this.config.llamaModelPath) {
