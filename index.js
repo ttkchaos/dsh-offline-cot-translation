@@ -113,7 +113,7 @@ export default class OfflineTranslator extends Service {
     llamaModel: z.string().default(DEFAULT_LLAMA_MODEL_ID).volatile()
       .description('当前使用的 llama 整句模型 id（模型清单见 lib/llama-models.js）；本地有多个模型时切换用。'),
     llamaContexts: z.string().default('{}').volatile()
-      .description('各 llama 模型独立的总上下文窗口（JSON 映射 {"模型id": token 数}）；llama-server 按并行槽均分（每槽 = 总量 ÷ 4）；缺省用模型目录里的 defaultContext。'),
+      .description('各 llama 模型独立的总上下文窗口（JSON 映射 {"模型id": token 数}）；llama-server 按并行槽均分（每槽 = 总量 ÷ 槽数，槽数由 llamaParallel 决定，自动推荐 4/2/1）；缺省用模型目录里的 defaultContext。'),
     targetLanguage: z.string().default(DEFAULT_TARGET).volatile()
       .description('翻译目标语言码（Hy-MT3 102 语种表内代码，默认 zh）；切换后提示词写入对应语言要求。'),
     uiLang: z.string().default('auto').volatile()
