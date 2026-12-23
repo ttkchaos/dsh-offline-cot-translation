@@ -148,6 +148,37 @@ test('llama 模式下中文主导文本原样返回，不拉起 worker', async (
   assert.equal(llamaCalls, 0)
 })
 
+test('原生模型路由名（deepseek-*）也受理：resolve/translate 都走离线引擎，未知名才拒', async () => {
+  const calls = []
+  const worker = { translate: async (lines, options) => { calls.push(options.targetLanguage); return lines.map((l) => `Z:${l}`) } }
+  const inst = makeInstance({ targetLanguage: 'zh' }, {
+    _resolveLlama: async () => worker,
+    _resolveArgos: async () => null,
+  })
+  const spec = inst.resolve({ text: 'Hello world.', targetLanguage: 'zh', provider: 'deepseek-official' })
+  assert.equal(spec.provider, 'deepseek-official')
+  const out = await inst.translate({ ...spec, provider: 'deepseek-official' })
+  assert.equal(out, 'Z:Hello world.')
+  assert.equal(calls.length, 1)
+  assert.throws(
+    () => inst.resolve({ text: 'a', targetLanguage: 'zh', provider: 'nope' }),
+    (err) => err.name === 'TranslationError' && err.code === 'TRANSLATION_UNAVAILABLE',
+  )
+})
+
+test('自动使用：选中模型未安装且清单恰好装一个 → 回退到已装模型；装两个则保持选中', () => {
+  const inst = makeInstance({ llamaModel: 'hy-mt3-1.8b' }, {
+    _llamaInstalled: (id) => id === 'qwen3-0.6b',
+    _llamaInstalledMap: () => ({ 'hy-mt3-1.8b': false, 'qwen3-0.6b': true }),
+  })
+  assert.equal(inst._llamaModelId(), 'qwen3-0.6b')
+  const both = makeInstance({ llamaModel: 'hy-mt3-1.8b' }, {
+    _llamaInstalled: (id) => id === 'hy-mt3-1.8b' || id === 'qwen3-0.6b',
+    _llamaInstalledMap: () => ({ 'hy-mt3-1.8b': true, 'qwen3-0.6b': true }),
+  })
+  assert.equal(both._llamaModelId(), 'hy-mt3-1.8b')
+})
+
 test('argos 兜底目标校验仍要求 spec.targetLanguage 与 argosTo 匹配', async () => {
   const inst = makeInstance({ engine: 'argos', targetLanguage: 'zh' }, {
     _resolveLlama: async () => null,

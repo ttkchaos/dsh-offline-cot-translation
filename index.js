@@ -6,7 +6,8 @@
  * API 对齐 @deepseek-ai/dsh-experimental-translator 0.3.0-rc.4：
  *   maxTextChars / availableProviders(signal) / resolve(request) / translate(spec, signal)
  * 差异（见 docs/DETAIL.md）：目标语言由 targetLanguage 配置（Hy-MT3 102 语种，argos 仅 en→zh）；
- * 无 Session 持久化复用；provider 固定对外呈现 'bing'（官方 UI 的 provider 列表是封闭集合）。
+ * 无 Session 持久化复用；provider 受理官方封闭集合全部路由名（google/bing/deepseek-*），
+ * 引擎选择权在本服务配置（engine/模型下拉），路由名仅作官方协议兼容。
  * 两级引擎：llama.cpp（Hy-MT3-1.8B GGUF，多语言整句翻译，插件页可开关、默认开）为主，
  * argos-translate（en→zh）兜底；词典词级括注已移除。
  * 服务类禁用 ES # 私有成员：cordis 以 proxy 派发服务方法，# 品牌检查会在
@@ -221,7 +222,14 @@ export default class OfflineTranslator extends Service {
   /** 当前选中的 llama 模型条目（非法 id 回退默认）。 */
   _llamaModelEntry() {
     const raw = this._readVolatile('llamaModel')
-    return resolveLlamaModel(typeof raw === 'string' ? raw : DEFAULT_LLAMA_MODEL_ID)
+    const selected = resolveLlamaModel(typeof raw === 'string' ? raw : DEFAULT_LLAMA_MODEL_ID)
+    // 自动使用：选中模型未安装且清单内恰好装了一个 → 就用那一个（只下载了一个模型时不必先点"使用"）。
+    if (!this._llamaInstalled(selected.id)) {
+      const map = this._llamaInstalledMap()
+      const installed = Object.keys(map).filter((id) => map[id] === true)
+      if (installed.length === 1) return resolveLlamaModel(installed[0])
+    }
+    return selected
   }
 
   _llamaModelId() { return this._llamaModelEntry().id }
@@ -609,19 +617,15 @@ export default class OfflineTranslator extends Service {
   resolve(request) {
     this.lifetime.signal.throwIfAborted()
     this.assertTextLimit(request.text)
-    // 路由名不由本服务配置：官方 UI 必带 provider（其偏好列表是封闭集合），缺省回退 'bing'。
+    // 路由名不由本服务配置：官方 UI 必带 provider（其偏好列表是封闭集合，含原生模型路由名）；
+    // 本服务一律受理并路由到离线引擎（GUI 偏好可能停在 deepseek-*），只拒完全未知名。
     const provider = request.provider ?? 'bing'
     const base = { text: request.text, targetLanguage: request.targetLanguage, sourceLanguage: request.sourceLanguage ?? 'auto' }
-    switch (provider) {
-      case 'google':
-      case 'bing':
-        return { ...base, provider, ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }) }
-      case 'deepseek-account':
-      case 'deepseek-official':
-        throw new TranslationError('TRANSLATION_UNAVAILABLE', 'Offline translation service does not provide native model translation routes')
-      default:
-        throw new TranslationError('TRANSLATION_UNAVAILABLE', `Unknown translation provider: ${String(provider)}`)
+    if (provider === 'google' || provider === 'bing'
+      || provider === 'deepseek-account' || provider === 'deepseek-official') {
+      return { ...base, provider, ...(request.sessionId === undefined ? {} : { sessionId: request.sessionId }) }
     }
+    throw new TranslationError('TRANSLATION_UNAVAILABLE', `Unknown translation provider: ${String(provider)}`)
   }
 
   /**
@@ -633,12 +637,9 @@ export default class OfflineTranslator extends Service {
   async translate(spec, signal) {
     this.assertTextLimit(spec.text)
     const combined = this._combinedSignal(signal)
-    if (spec.provider === 'deepseek-account' || spec.provider === 'deepseek-official') {
-      throw new TranslationError('TRANSLATION_UNAVAILABLE', 'Offline translation service does not provide native model translation routes')
-    }
+    // provider 只是官方路由名：原生模型路由名也受理，引擎选择权在本服务配置（engine/模型下拉）。
     const mode = this._engineMode()
     const targetCode = this._targetLanguage()
-
     if (mode === 'llama') {
       if (!targetCode) {
         throw new TranslationError('TRANSLATION_UNAVAILABLE', `Unsupported target language: ${String(this._readVolatile('targetLanguage') ?? '')}`)

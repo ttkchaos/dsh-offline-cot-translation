@@ -365,6 +365,11 @@ window.__ModuleLoader__.load({
       var llamaRun = activeRun('llamaStatus', llamaStatusRaw)
       // Host 正在执行任一模型的下载/删除时，其它模型的操作按钮一并禁用（Host 同一时刻只跑一个动作）。
       var hostBusy = llamaStatus.phase === 'running' || llamaStatus.phase === 'removing'
+      // 自动使用：选中模型未安装且清单内恰好装了一个 → 当前使用标记落到那一个（与 Host 端 _llamaModelEntry 回退一致）。
+      if (engine === 'llama' && installedMap[selectedModel] !== true) {
+        var installedIds = Object.keys(installedMap).filter(function (id) { return installedMap[id] === true })
+        if (installedIds.length === 1) selectedModel = installedIds[0]
+      }
 
       if (engine === 'llama') {
         // 目标语言
