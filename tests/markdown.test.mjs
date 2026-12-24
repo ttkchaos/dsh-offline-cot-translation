@@ -31,6 +31,14 @@ test('splitBlocks：未闭合围栏吞到结尾', () => {
   assert.deepEqual(blocks[1], { kind: 'code', lines: ['```', 'abc'] })
 })
 
+test('splitBlocks：闭合围栏后的正文回到文本块（不再被吞进代码块漏译）', () => {
+  const blocks = splitBlocks('说明\n```js\nconst a = 1\n```\n紧接围栏的正文\n\n下一段')
+  assert.deepEqual(blocks.map((block) => block.kind), ['text', 'code', 'text', 'text'])
+  assert.deepEqual(blocks[1].lines, ['```js', 'const a = 1', '```'])
+  assert.deepEqual(blocks[2].lines, ['紧接围栏的正文'])
+  assert.deepEqual(blocks[3].lines, ['下一段'])
+})
+
 test('protectLine/restoreLine：行内代码占位 + 结构前缀往返', () => {
   const line = '- 调用 `run_code` 执行，然后 **继续**'
   const prot = protectLine(line)
@@ -96,6 +104,23 @@ test('assembleMarkdown：列表对照编号只留一份，英文作同项续行'
     true,
   )
   assert.equal(bullets, '- 甲\n  alpha\n- 乙\n  beta')
+})
+
+test('_translateArgos 集成：闭合围栏后的正文照常送译并还原', async () => {
+  const inst = Object.create(OfflineTranslator.prototype)
+  inst.config = { showEnglish: { get: () => false }, timeoutMs: 1000 }
+  const seen = []
+  const worker = {
+    translate: async (lines) => {
+      seen.push([...lines])
+      return lines.map((line) => `ZH(${line})`)
+    },
+  }
+  const text = '```js\nconst a = 1\n```\nAfter the fence line.'
+  const out = await OfflineTranslator.prototype._translateArgos.call(inst, worker, text, undefined)
+  assert.deepEqual(seen[0], ['After the fence line.'])
+  assert.ok(out.includes('ZH(After the fence line.)'), out)
+  assert.ok(out.includes('```js\nconst a = 1\n```'), out)
 })
 
 test('_translateArgos 集成：假 worker 逐行翻译，Markdown 结构不丢', async () => {
