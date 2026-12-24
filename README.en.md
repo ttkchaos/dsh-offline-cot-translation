@@ -26,8 +26,11 @@ runs locally — no network and no account at translation time. MIT-licensed.
 **Uninstall**: deleting the plugin directory removes only the code; the llama binary/models,
 the embed Python runtime and the download cache live in a **persistent runtime directory**
 (`<profile>/data/dsh-offline-cot-translation/runtime`, configurable via `llamaDir`) that
-**survives uninstall/reinstall — models are never re-downloaded**. To clear everything, run
-the cleanup script once (stops llama-server first, then removes the argos model payload):
+**survives uninstall/reinstall — models are never re-downloaded**. The plugin page "Remove"
+button for the argos model deletes only that language pair's package plus its download cache
+(the shared runtime, all llama models and the running llama-server stay untouched). To clear
+everything, run the cleanup script once (stops llama-server first, then removes the argos
+model payload and the runtime directory):
 `powershell -ExecutionPolicy Bypass -File scripts\uninstall-cleanup.ps1` or
 `bash scripts/uninstall-cleanup.sh`.
 On exit or plugin removal, in-flight downloads abort with the service lifecycle; the next
@@ -76,8 +79,9 @@ Internals, UI structure and hard constraints: [docs/DETAIL.md](docs/DETAIL.md) (
 
 - Unit tests: `node --test tests/` (pure logic + fake worker + local fake llama-server HTTP,
   **no big-model downloads**).
-- UI strings live in `locale/zh.json` / `locale/en.json`; the language table in
-  `lib/languages.js`; the model catalog in `lib/llama-models.js`.
+- Settings-card strings live in the `ZH` / `EN` dictionaries inside `client.js` (`locale/*.json`
+  only carries plugin metadata); the language table in `lib/languages.js`; the model catalog in
+  `lib/llama-models.js`.
 - `client.js` changes require a full GUI page reload to take effect.
 - Real-environment smoke test: see the assembly in `tests/routing.test.mjs`
   (`llamaModel: 'qwen3-0.6b'`).
@@ -85,7 +89,7 @@ Internals, UI structure and hard constraints: [docs/DETAIL.md](docs/DETAIL.md) (
 ## Support
 
 The plugin is free and MIT — if it helps, buy me a coffee: [Afdian](https://afdian.com/a/ttkchaos)
-or [GitHub Sponsors](https://github.com/sponsors/ttkchaos) (see [FUNDING.yml](FUNDING.yml)).
+or [GitHub Sponsors](https://github.com/sponsors/ttkchaos) (see [.github/FUNDING.yml](.github/FUNDING.yml)).
 
 ## Licensing
 

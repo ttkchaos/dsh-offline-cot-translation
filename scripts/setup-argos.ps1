@@ -76,7 +76,7 @@ if ($hasModel.Trim() -ne 'True') {
   $tmp = Join-Path $CacheDir 'translate-en_zh-1_9.argosmodel'
   if (-not (Test-Path $tmp)) {
     "downloading model from $ModelUrl ..."
-    # 流式下载并按 ~1% 粒度打印 PROGRESS 行（Host 的 parseSetupProgress 解析，设置页进度条用）。
+    # 流式下载并按 ~1% 粒度打印 PROGRESS 行（本脚本是手动回退路径，进度直接打在终端）。
     $req = [System.Net.HttpWebRequest]::Create($ModelUrl)
     $req.Timeout = 300000
     # modelscope 对 .NET 默认 UA 返回 403（2026-12-22 实测），浏览器 UA 才放行（200/67.5MB）。
