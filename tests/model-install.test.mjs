@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { deflateRawSync } from 'node:zlib'
-import { extractArgosModel, sanitizeEntryName } from '../lib/model-install.js'
+import { downloadPct, extractArgosModel, removeArgosModel, removeArgosPackagesIn, sanitizeEntryName, withPctProgress } from '../lib/model-install.js'
 
 // 手工构造 zip（store + deflate 各一项、含目录项与嵌套路径），钉死解包器行为。
 function buildZip(entries) {
@@ -82,4 +82,58 @@ test('sanitizeEntryName 拒绝盘符与空段', () => {
   assert.throws(() => sanitizeEntryName('a//b.txt'), /unsafe zip entry/)
   assert.equal(sanitizeEntryName('dir/'), null)
   assert.equal(sanitizeEntryName('a\\b.txt'), 'a/b.txt')
+})
+
+test('downloadPct / withPctProgress：百分比换算与跳变节流（脚本进度解析移除后的等价断言）', () => {
+  assert.equal(downloadPct(50, 100), 50)
+  assert.equal(downloadPct(0, 0), 0)
+  assert.equal(downloadPct(100, 100), 99) // 99 封顶：100 留给「完成」状态，进度条不提前满格
+  const seen = []
+  const onProgress = withPctProgress((text, pct) => seen.push([text, pct]), 'download')
+  onProgress(10, 100)
+  onProgress(10, 100) // 同百分比不重复上报
+  onProgress(20, 100)
+  assert.deepEqual(seen, [['download 10%', 10], ['download 20%', 20]])
+})
+
+/** 造一个假 argos 包目录：<dir>/<包名>/metadata.json。 */function makePackage(dir, name, meta) {
+  mkdirSync(join(dir, name), { recursive: true })
+  writeFileSync(join(dir, name, 'metadata.json'), JSON.stringify(meta))
+}
+
+test('removeArgosPackagesIn：只删匹配语言对的包，其它语言对与无 metadata 的目录保留', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'argos-pkg-'))
+  makePackage(dir, 'translate-en_zh-1_9', { from_code: 'en', to_code: 'zh', type: 'translate' })
+  makePackage(dir, 'translate-en_ja-1_0', { from_code: 'en', to_code: 'ja', type: 'translate' })
+  mkdirSync(join(dir, 'not-a-package'), { recursive: true })
+  const removed = removeArgosPackagesIn(dir, { from: 'en', to: 'zh' })
+  assert.deepEqual(removed, [join(dir, 'translate-en_zh-1_9')])
+  assert.equal(existsSync(join(dir, 'translate-en_zh-1_9')), false)
+  assert.equal(existsSync(join(dir, 'translate-en_ja-1_0')), true)
+  assert.equal(existsSync(join(dir, 'not-a-package')), true)
+  // 幂等：再删一次不报错、无新增删除项。
+  assert.deepEqual(removeArgosPackagesIn(dir, { from: 'en', to: 'zh' }), [])
+  rmSync(dir, { recursive: true, force: true })
+})
+
+test('removeArgosModel：删包与下载缓存，不动共享运行时（llama 模型 / 二进制）', async () => {
+  const runtimeRoot = mkdtempSync(join(tmpdir(), 'argos-runtime-'))
+  const pkgDir = mkdtempSync(join(tmpdir(), 'argos-pkg-'))
+  makePackage(pkgDir, 'translate-en_zh-1_9', { from_code: 'en', to_code: 'zh', type: 'translate' })
+  // 共享运行时产物：删除 argos 模型绝不能碰它们。
+  const llamaModel = join(runtimeRoot, 'llama', 'models', 'Hy-MT3-1.8B-Q4_K_M.gguf')
+  mkdirSync(join(runtimeRoot, 'llama', 'models'), { recursive: true })
+  writeFileSync(llamaModel, 'gguf')
+  const cached = join(runtimeRoot, '.cache', 'translate-en_zh-1_9.argosmodel')
+  mkdirSync(join(runtimeRoot, '.cache'), { recursive: true })
+  writeFileSync(cached, 'zip')
+
+  const removed = await removeArgosModel({ runtimeRoot, packageDirs: [pkgDir], fallbackDirs: [], from: 'en', to: 'zh' })
+  assert.ok(removed.includes(join(pkgDir, 'translate-en_zh-1_9')), JSON.stringify(removed))
+  assert.ok(removed.includes(cached), JSON.stringify(removed))
+  assert.equal(existsSync(join(pkgDir, 'translate-en_zh-1_9')), false)
+  assert.equal(existsSync(cached), false)
+  assert.equal(existsSync(llamaModel), true, 'llama 模型必须保留')
+  rmSync(runtimeRoot, { recursive: true, force: true })
+  rmSync(pkgDir, { recursive: true, force: true })
 })

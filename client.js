@@ -83,7 +83,7 @@ window.__ModuleLoader__.load({
       argosNoPython: '未检测到 Python，无法下载 argos 兜底模型。',
       argosRunning: '正在安装…',
       argosFailed: '安装失败：',
-      argosRemoving: '正在删除兜底模型（运行时与缓存）…',
+      argosRemoving: '正在删除兜底模型（共享运行时与 llama 模型保留）…',
     }
     var EN = {
       title: 'Offline translation settings',
@@ -130,7 +130,7 @@ window.__ModuleLoader__.load({
       argosNoPython: 'Python not detected — cannot install the argos fallback.',
       argosRunning: 'Installing…',
       argosFailed: 'Install failed: ',
-      argosRemoving: 'Removing fallback model (runtime and cache)…',
+      argosRemoving: 'Removing fallback model (shared runtime and llama models are kept)…',
     }
     function t(snapshot) {
       try {
@@ -286,7 +286,9 @@ window.__ModuleLoader__.load({
 
       function writeAction(field, token, kind, modelId) {
         try {
-          void props.settings.set('modelAction', token)
+          // 写入失败（只读配置 / 座位陈旧）不阻断反馈：状态行由 Host 推送兜底。
+          var pending = props.settings.set('modelAction', token)
+          if (pending && typeof pending.then === 'function') pending.then(null, function () {})
           localRuns[field] = { before: rawStatus(snapshot, field), at: Date.now(), kind: kind, modelId: modelId || '' }
           refresh()
         } catch {

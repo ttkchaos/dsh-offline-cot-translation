@@ -11,7 +11,10 @@ import { LLAMA_MODELS, recommendLlamaParallel } from '../lib/llama-models.js'
 
 /** 假 llama-server：按命令行 --port 起本地 HTTP 服务，模拟 /health 与 /v1/chat/completions。 */
 function makeFakeServer() {
-  const state = { requests: [], healthCalls: 0, maxConcurrent: 0, concurrent: 0, failStatus: 0, delayMs: 0 }
+  const state = {
+    requests: [], healthCalls: 0, maxConcurrent: 0, concurrent: 0, failStatus: 0, delayMs: 0,
+    failContains: '', slotActions: 0, eraseDuringInflight: 0,
+  }
   class FakeChild extends EventEmitter {
     constructor(args) {
       super()
@@ -41,6 +44,15 @@ function makeFakeServer() {
       res.end('{"status":"ok"}')
       return
     }
+    if (req.method === 'POST' && req.url.startsWith('/slots/')) {
+      // 槽位动作（erase）：记录是否落在在途完成请求期间（并发 translate 的竞态探针）。
+      state.slotActions += 1
+      if (state.concurrent > 0) state.eraseDuringInflight += 1
+      req.resume()
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end('{"ok":true}')
+      return
+    }
     if (req.method === 'POST' && req.url === '/v1/chat/completions') {
       let body = ''
       req.setEncoding('utf8')
@@ -50,14 +62,14 @@ function makeFakeServer() {
         state.maxConcurrent = Math.max(state.maxConcurrent, state.concurrent)
         const parsed = JSON.parse(body)
         state.requests.push(parsed)
+        const prompt = parsed.messages?.[0]?.content ?? ''
         const finish = () => {
           state.concurrent -= 1
-          if (state.failStatus) {
-            res.writeHead(state.failStatus, { 'Content-Type': 'text/plain' })
+          if (state.failStatus || (state.failContains && prompt.includes(state.failContains))) {
+            res.writeHead(state.failStatus || 500, { 'Content-Type': 'text/plain' })
             res.end('boom')
             return
           }
-          const prompt = parsed.messages?.[0]?.content ?? ''
           const source = prompt.split('\n\n').slice(1).join('\n\n') || prompt
           const content = `T(${source})`
           res.writeHead(200, { 'Content-Type': 'application/json' })
@@ -251,4 +263,60 @@ test('buildLlamaServerArgs：slotSavePath 开启槽位动作端点', () => {
   assert.equal(withPath[withPath.indexOf('--slot-save-path') + 1], 'D:/x/slot-save')
   const without = buildLlamaServerArgs({ model: 'm.gguf', port: 1 })
   assert.ok(!without.includes('--slot-save-path'))
+})
+
+test('LlamaWorker：单行失败只降级该行，已译行保留（不再整批作废）', async () => {
+  const fake = makeFakeServer()
+  fake.state.failContains = 'bad-line'
+  const worker = new LlamaWorker({
+    server: 'llama-server', model: 'm.gguf', spawnImpl: fake.spawnImpl, idleMs: 0, parallel: 1, healthIntervalMs: 10,
+  })
+  const out = await worker.translate(['good one', 'bad-line here', 'good two'], { targetLanguage: 'zh', timeoutMs: 5000 })
+  // 串行（parallel=1）：第一行成功、第二行失败后不再派新行；失败行返回空串（= 未译，由管线接管）。
+  assert.deepEqual(out, ['T(good one)', '', ''])
+  worker.stop()
+})
+
+test('LlamaWorker：并发 translate 串行执行，槽位 erase 不落在在途请求上', async () => {
+  const fake = makeFakeServer()
+  fake.state.delayMs = 20
+  const worker = new LlamaWorker({
+    server: 'llama-server', model: 'm.gguf', spawnImpl: fake.spawnImpl, idleMs: 0, parallel: 2, healthIntervalMs: 10,
+  })
+  const [first, second] = await Promise.all([
+    worker.translate(['a1', 'a2'], { targetLanguage: 'zh', timeoutMs: 5000 }),
+    worker.translate(['b1', 'b2'], { targetLanguage: 'zh', timeoutMs: 5000 }),
+  ])
+  assert.deepEqual(first, ['T(a1)', 'T(a2)'])
+  assert.deepEqual(second, ['T(b1)', 'T(b2)'])
+  // 防空集假绿：必须先证明"确实发生过 erase 与 4 个请求"，再看 erase 是否与在途重叠。
+  assert.equal(fake.state.requests.length, 4)
+  assert.ok(fake.state.slotActions > 0, `slotActions=${fake.state.slotActions}`)
+  assert.equal(fake.state.eraseDuringInflight, 0)
+  assert.ok(fake.state.maxConcurrent <= 2, `maxConcurrent=${fake.state.maxConcurrent}`)
+  worker.stop()
+})
+
+test('LlamaWorker：ensureReady 支持 abort（启动等待可中止，不必空等模型加载）', async () => {
+  class IdleChild extends EventEmitter {
+    constructor() {
+      super()
+      this.stdout = new EventEmitter()
+      this.stderr = new EventEmitter()
+      this.killed = false
+    }
+
+    kill() {
+      this.killed = true
+      this.emit('close', 0)
+    }
+  }
+  const worker = new LlamaWorker({
+    server: 'llama-server', model: 'm.gguf', spawnImpl: () => new IdleChild(), idleMs: 0, healthIntervalMs: 5,
+  })
+  const controller = new AbortController()
+  const pending = worker.translate(['x'], { targetLanguage: 'zh', timeoutMs: 5000, signal: controller.signal })
+  setTimeout(() => controller.abort(), 50)
+  await assert.rejects(pending, /abort/i)
+  assert.equal(worker.child, null)
 })

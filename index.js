@@ -13,7 +13,7 @@
  * 服务类禁用 ES # 私有成员：cordis 以 proxy 派发服务方法，# 品牌检查会在
  * proxy receiver 上抛 TypeError（tests/proxy-dispatch.test.mjs 钉死该约束）。
  */
-import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { freemem } from 'node:os'
@@ -27,14 +27,13 @@ import { ensureLlamaRuntime, llamaPaths, migrateRuntimeInto, probeInstalledMap, 
 import { DEFAULT_LLAMA_MODEL_ID, LLAMA_MODELS, recommendLlamaParallel, resolveLlamaModel } from './lib/llama-models.js'
 import { DEFAULT_TARGET, isChineseTarget, normalizeLanguageCode, usesCjkScript } from './lib/languages.js'
 import { DEFAULT_PLACEHOLDER, assembleMarkdown, fillFragments, isIntact, isProtectedOnly, isUntranslated, placeholderParts, placeholderStyle, protectLine, restoreLine, splitBlocks } from './lib/markdown.js'
-import { parseSetupProgress } from './lib/progress.js'
 import { parseModelAction } from './lib/action.js'
 import { patchModelStatus } from './lib/status-file.js'
 import { detectProxy } from './lib/net-lines.js'
 import {
   ARGOS_DEPS, MODEL_CACHE_NAME, MODEL_URL, PIP_MIRROR, argosVenvPaths,
-  cleanOutputLine, downloadPct, downloadViaLine, ensureEmbedRuntime, extractArgosModel,
-  probeModelInstalled, resolvePackageDataDir, runChild, WARNING_LINE_RE,
+  downloadPct, downloadViaLine, ensureEmbedRuntime, extractArgosModel,
+  probeModelInstalled, removeArgosModel, resolvePackageDataDir, runChild, WARNING_LINE_RE,
   MODEL_CANDIDATES,
 } from './lib/model-install.js'
 import { clearSetupPid, pidAlive, readSetupPid, sweepOrphanPluginChildren, writeSetupPid } from './lib/worker-shared.js'
@@ -77,8 +76,6 @@ async function probeSystemPython(names = ['python', 'py']) {
   return null
 }
 
-export { parseSetupProgress }
-
 /** python 候选探测：路径形态查存在性；PATH 名字实测能否 import argostranslate。 */
 async function probePython(exe) {
   if (!exe) return null
@@ -96,7 +93,7 @@ export class TranslationError extends Error {
     super(message)
     this.name = 'TranslationError'
     this.code = code
- }
+  }
 }
 
 /** 离线翻译服务（整句引擎：llama 主路径 + argos 兜底）；与官方 Translator 同签名，可直接顶替其被 ctx.translator 消费。 */
@@ -168,7 +165,6 @@ export default class OfflineTranslator extends Service {
     this.llamaWorkerCtxSize = 0
     this.llamaCheckedAt = 0
     this._setup = null
-    this._lastAction = ''
     // volatile 状态写入通道按字段隔离（modelStatus / llamaStatus），各自节流/去重/重试。
     this._statusChannels = new Map()
     // 触发器 token 会随设置文档持久化：启动时先认领当前值，避免重启后重放旧点击。
@@ -399,14 +395,15 @@ export default class OfflineTranslator extends Service {
    * （60s 节流后重试），补装模型后无需重启即可恢复。
    * @param options.entry - 指定模型条目（下载完自动启动用）；缺省取当前选中模型
    * @param options.allowMismatch - 不校验配置/引擎是否已切到该模型（下载阶段自动启动用）
+   * @param options.signal - 调用方取消信号：启动等待期间可中止（不必空等模型加载）
    */
-  async _resolveLlama({ entry = null, allowMismatch = false } = {}) {
+  async _resolveLlama({ entry = null, allowMismatch = false, signal = null } = {}) {
     if (!entry) {
       this._maybeStopLlama()
       if (this._engineMode() !== 'llama') return null
       if (this.llamaWorker) return this.llamaWorker
       if (this._llamaResolving) return this._llamaResolving
-      this._llamaResolving = this._resolveLlamaInner(null, false)
+      this._llamaResolving = this._resolveLlamaInner(null, false, signal)
       try {
         return await this._llamaResolving
       } finally {
@@ -421,7 +418,7 @@ export default class OfflineTranslator extends Service {
     return this._resolveLlamaInner(entry, true)
   }
 
-  async _resolveLlamaInner(entryOverride = null, allowMismatch = false) {
+  async _resolveLlamaInner(entryOverride = null, allowMismatch = false, signal = null) {
     const now = Date.now()
     if (this.llamaCheckedAt && now - this.llamaCheckedAt < LLAMA_RETRY_AFTER_MS) return null
     this.llamaCheckedAt = now
@@ -449,10 +446,12 @@ export default class OfflineTranslator extends Service {
       disableThinking: modelEntry.disableThinking,
     })
     try {
-      await worker.ensureReady()
+      await worker.ensureReady(signal)
     } catch (error) {
-      this._debugLog(`llama unavailable: ${error?.message || error}`)
       worker.stop()
+      // 取消导致的启动中止按取消语义上抛（不能再降级到 argos）。
+      if (signal?.aborted) throw error
+      this._debugLog(`llama unavailable: ${error?.message || error}`)
       return null
     }
     // 启动期间配置/引擎可能又变了：非强制场景下放弃这次结果。
@@ -472,8 +471,13 @@ export default class OfflineTranslator extends Service {
    * 占位 / 结构前缀剥补）→ worker 逐行翻译 → 占位符完整性校验 + 重试 → 对照组装。
    * worker 只需实现 translate(lines, options)；options 带 targetLanguage，各引擎自解释。
    * targetLang 决定 CJK 保护与中文排版规则；engineId 参与行级缓存键（切引擎/语言不串缓存）。
+   * timeoutMs / rescue 由调用方显式传入（管线不按引擎 id 猜行为）：
+   *   timeoutMs = worker 单批超时；rescue = 重试仍失败后逐行救援的引擎名（null = 不救援）。
    */
-  async _translateWholeSentence(worker, text, signal, { targetLang = 'zh', engineId = 'argos', placeholder = DEFAULT_PLACEHOLDER } = {}) {
+  async _translateWholeSentence(worker, text, signal, {
+    targetLang = 'zh', engineId = 'argos', placeholder = DEFAULT_PLACEHOLDER,
+    timeoutMs = this.config.timeoutMs, rescue = null,
+  } = {}) {
     const target = normalizeLanguageCode(targetLang) ?? DEFAULT_TARGET
     const protectCJK = isChineseTarget(target)
     const mergeCjkGap = usesCjkScript(target)
@@ -514,18 +518,16 @@ export default class OfflineTranslator extends Service {
     })
     const missIdx = []
     modelEntries.forEach((_entry, index) => { if (translated[index] === undefined) missIdx.push(index) })
-    const timeoutMs = engineId === 'llama'
-      ? (this.config.llamaTimeoutMs ?? 120_000)
-      : this.config.timeoutMs
     const options = { signal, timeoutMs, targetLanguage: target }
-    const [missOut, fragOut] = await Promise.all([
-      missIdx.length === 0 ? [] : worker.translate(missIdx.map((index) => modelEntries[index].body), options),
-      fragWords.length === 0 ? [] : worker.translate(fragWords, options),
-    ])
-    missIdx.forEach((entryIndex, position) => { translated[entryIndex] = missOut[position] ?? '' })
+    // 行批与碎片词合成一次调用：同一 worker 上并发两批会争用槽位（喂入后 erase 打断在途请求），
+    // 串行也要多付一轮 erase 的时间；合成一批后由 worker 内部按并行槽调度。
+    const missBodies = missIdx.map((index) => modelEntries[index].body)
+    const batch = fragWords.length > 0 ? [...missBodies, ...fragWords] : missBodies
+    const batchOut = batch.length === 0 ? [] : await worker.translate(batch, options)
+    missIdx.forEach((entryIndex, position) => { translated[entryIndex] = batchOut[position] ?? '' })
     const fragDict = new Map()
     fragWords.forEach((word, index) => {
-      const translatedWord = String(fragOut[index] ?? '').trim()
+      const translatedWord = String(batchOut[missBodies.length + index] ?? '').trim()
       if (translatedWord && translatedWord !== word) {
         fragDict.set(word, translatedWord)
         fragDict.set(word.toLowerCase(), translatedWord)
@@ -565,15 +567,22 @@ export default class OfflineTranslator extends Service {
     }
     // 还原度重试：占位符被改写 / 原封不动吐回 / 空输出的行，单独再译一次；
     // 仍失败才回退原文。目标是减少「没翻译出来」的行，而不是放松幻觉防线。
-    await repairBad(untranslatedIdx(), (bodies) => worker.translate(bodies, options))
-    // 逐行 argos 救援（仅 llama 主路径 + zh 目标）：小模型的原样回显 / 占位符幻觉是
+    // 重试本身失败（单行也失败 = 引擎级错误）不覆盖已有译文，只记日志。
+    try {
+      await repairBad(untranslatedIdx(), (bodies) => worker.translate(bodies, options))
+    } catch (err) {
+      if (signal?.aborted) throw err
+      this._debugLog(`retry failed, keeping partial results: ${err?.message || err}`)
+    }
+    // 逐行救援（调用方声明 rescue='argos' 时，仅中文目标）：小模型的原样回显 / 占位符幻觉是
     // 质量天花板，同提示词重试往往救不回；argos 整句翻译在这些骨架行上更稳
-    //（占位符串作为 OOV 原样透传）。argos 不可用或救援仍失败才回退原文行。
-    if (engineId === 'llama' && target === 'zh') {
+    //（占位符串作为 OOV 原样透传）。救援不可用或仍失败才回退原文行。
+    const rescueIdx = signal?.aborted ? [] : untranslatedIdx()
+    if (rescue === 'argos' && rescueIdx.length > 0) {
       const argos = await this._resolveArgos()
       if (argos) {
         try {
-          await repairBad(untranslatedIdx(), (bodies) => argos.translate(bodies, { signal, timeoutMs: this.config.timeoutMs }))
+          await repairBad(rescueIdx, (bodies) => argos.translate(bodies, { signal, timeoutMs: this.config.timeoutMs }))
         } catch (err) {
           this._debugLog(`per-line argos rescue failed: ${err?.message || err}`)
         }
@@ -654,11 +663,21 @@ export default class OfflineTranslator extends Service {
         throw new TranslationError('TRANSLATION_UNAVAILABLE', `Unsupported target language: ${String(this._readVolatile('targetLanguage') ?? '')}`)
       }
       if (targetCode === 'zh' && isChineseDominant(spec.text)) return spec.text
-      const worker = await this._resolveLlama()
+      const worker = await this._resolveLlama({ signal: combined })
+      combined.throwIfAborted()
       if (worker) {
         try {
-          return await this._translateWholeSentence(worker, spec.text, combined, { targetLang: targetCode, engineId: 'llama', placeholder: this._llamaModelEntry().placeholder ?? DEFAULT_PLACEHOLDER })
+          return await this._translateWholeSentence(worker, spec.text, combined, {
+            targetLang: targetCode,
+            engineId: 'llama',
+            placeholder: this._llamaModelEntry().placeholder ?? DEFAULT_PLACEHOLDER,
+            timeoutMs: this.config.llamaTimeoutMs ?? 120_000,
+            // argos 救援只对 zh 目标有意义（兜底链路仅 en→zh；zh-TR 不救援，避免出简体）。
+            rescue: targetCode === 'zh' ? 'argos' : null,
+          })
         } catch (err) {
+          // 调用方取消：不降级、不换引擎（否则 abort 会被当成失败，白拉起 argos 池）。
+          if (combined.aborted) throw err
           this._debugLog(`llama translate failed, falling back: ${err?.message || err}`)
           if (!isChineseTarget(targetCode)) {
             throw new TranslationError('TRANSLATION_UNAVAILABLE', `llama translation failed for target ${targetCode}: ${err?.message || err}`)
@@ -681,10 +700,14 @@ export default class OfflineTranslator extends Service {
     }
     if (to === 'zh' && isChineseDominant(spec.text)) return spec.text
     const worker = await this._resolveArgos()
+    combined.throwIfAborted()
     if (worker) {
       try {
-        return await this._translateWholeSentence(worker, spec.text, combined, { targetLang: to, engineId: 'argos' })
+        return await this._translateWholeSentence(worker, spec.text, combined, {
+          targetLang: to, engineId: 'argos', timeoutMs: this.config.timeoutMs,
+        })
       } catch (err) {
+        if (combined.aborted) throw err
         throw new TranslationError('TRANSLATION_UNAVAILABLE', `argos translation failed: ${err?.message || err}`)
       }
     }
@@ -735,18 +758,32 @@ export default class OfflineTranslator extends Service {
   /**
    * 文件级触发器看门狗：configForms 的 set() 偶发不发事件 / 不落到 Config 代理
    *（浏览器端座位陈旧时点击写不进 yml，但 yml 一旦被写就能被这里兜住）。
-   * 每 2 秒直读 cordis.patch.yml 的 modelAction 与上次比较；启动时先吸收现值避免重放。
+   * 每 2 秒比对 cordis.patch.yml 的 mtime/size，只有真的变了才读全文；启动时先吸收现值避免重放。
    */
   _startActionWatcher() {
     if (this._actionTimer) return
+    const readToken = () => {
+      const file = this._patchFilePath()
+      if (!file) return ''
+      try {
+        const st = statSync(file)
+        const stamp = `${st.mtimeMs}:${st.size}`
+        if (stamp === this._actionStamp) return this._actionToken ?? ''
+        this._actionStamp = stamp
+        this._actionToken = this._readActionTokenFromYaml(file)
+        return this._actionToken
+      } catch {
+        return this._actionToken ?? ''
+      }
+    }
     try {
-      const token = this._readActionTokenFromYaml(this._patchFilePath())
+      const token = readToken()
       if (token) this._lastAction = token
     } catch { /* 启动吸收失败不影响看门狗本身 */ }
     this._actionTimer = setInterval(() => {
       this._maybeStopLlama()
       try {
-        this._handleActionToken(this._readActionTokenFromYaml(this._patchFilePath()))
+        this._handleActionToken(readToken())
       } catch { /* 读失败忽略，下轮再试 */ }
     }, 2000)
     this._actionTimer.unref?.()
@@ -799,26 +836,12 @@ export default class OfflineTranslator extends Service {
     } catch { return null }
   }
 
-  /** 本插件的设置命名空间（profile entry id）；解析一次后缓存。 */
+  /** 本插件的设置命名空间（profile entry id = cordis.patch.yml 里 insert 的 id）；解析一次后缓存。 */
   _settingsNs() {
     if (this._nsCache !== undefined) return this._nsCache
-    const settings = this._settingsService()
-    this._nsCache = null
-    if (!settings || typeof settings.describe !== 'function') return null
     // 客户端 set() 落在 profile patch 的 `id: offline-translator` 条目上（cordis.patch.yml 可证），
-    // 故该 entry id 即设置 ns；名称匹配在 entry id 与页面 ns 并存时不稳定，改为固定候选优先。
-    const candidates = ['offline-translator']
-    try {
-      for (const descriptor of settings.describe() ?? []) {
-        const value = descriptor && descriptor.value
-        if (value && typeof value === 'object' && ('modelAction' in value || 'modelStatus' in value)) {
-          const ns = descriptor.ns
-          if (typeof ns === 'string' && !candidates.includes(ns)) candidates.push(ns)
-        }
-      }
-    } catch { /* describe 失败时只用固定候选 */ }
-    this._debugLog(`describe ns candidates: ${JSON.stringify(candidates)}`)
-    this._nsCache = candidates[0]
+    // 故该 entry id 即设置 ns；不扫描 settings.describe()（此前候选表最终也只取固定值）。
+    this._nsCache = this._settingsService() ? 'offline-translator' : null
     this._debugLog(`settings ns resolved: ${JSON.stringify(this._nsCache)}`)
     return this._nsCache
   }
@@ -896,8 +919,9 @@ export default class OfflineTranslator extends Service {
 
   /** profile 的 cordis.patch.yml 路径：junction 路径形态 → $DSH_HOME/profiles 扫描；缓存一次。 */
   _patchFilePath() {
-    if (this._patchPathCache !== undefined) return this._patchPathCache
-    this._patchPathCache = null
+    // 只缓存命中结果：解析失败（profile 尚未建好 / 临时不可读）下次写状态时重试，
+    // 不能把 null 永久缓存——否则整个进程生命周期都失去文件直写回退。
+    if (this._patchPathCache) return this._patchPathCache
     const carries = (file) => {
       try { return existsSync(file) && readFileSync(file, 'utf8').includes('offline-translator') } catch { return false }
     }
@@ -917,11 +941,14 @@ export default class OfflineTranslator extends Service {
         }
       } catch { /* profiles 目录不可读时放弃 */ }
     }
-    this._debugLog('patch file path unresolved')
+    if (!this._patchPathWarned) {
+      this._patchPathWarned = true
+      this._debugLog('patch file path unresolved (will retry on next status write)')
+    }
     return null
   }
 
-  /** 文件直写回退：定点替换指定 volatile 状态行，备份 + 临时文件 + 改名 + 读回校验，任一环节失败即还原。 */
+  /** 文件直写回退：定点替换指定 volatile 状态行，临时文件 + 改名 + 读回校验，任一环节失败即还原。 */
   _patchStatusFile(field, json, seq) {
     const channel = this._statusChannel(field)
     const file = this._patchFilePath()
@@ -932,7 +959,6 @@ export default class OfflineTranslator extends Service {
     if (patched === null) { this._debugLog(`file patch(${field}) refused (guard): seq=${seq}`); return false }
     if (patched === text) { this._debugLog(`file patch(${field}) skipped (already on disk): seq=${seq}`); return true }
     try {
-      writeFileSync(`${file}.statusbak`, text)
       writeFileSync(`${file}.statustmp`, patched)
       renameSync(`${file}.statustmp`, file)
       if (readFileSync(file, 'utf8') !== patched) {
@@ -1008,7 +1034,7 @@ export default class OfflineTranslator extends Service {
   }
 
   /**
-   * 运行模型动作：argos 走平台脚本 / Node 安装；llama 走纯 Node 下载（二进制 + 指定模型）。
+   * 运行模型动作：argos / llama 都走纯 Node（下载、解包、删除）。
    * 结束写对应状态并重置引擎探测节流。同一时刻只跑一个。
    */
   async _startModelSetup(kind = 'install', target = 'argos', modelId = '') {
@@ -1018,66 +1044,8 @@ export default class OfflineTranslator extends Service {
       else void this._runLlamaInstall(modelId)
       return
     }
-    const win = process.platform === 'win32'
-    const removing = kind === 'remove'
-    // 先给客户端一个即时反馈（进度条/状态行），再做可能慢的 python 探测——用户点按钮不该等探测。
-    this._setStatus('modelStatus', { phase: removing ? 'removing' : 'running', pct: 0, text: removing ? 'removing…' : 'starting…' }, true)
-    if (kind === 'install') {
-      // 安装主路径纯 Node（HTTPS 下载 + zip 解包）；Windows 运行时用自带 embed（无需系统 python）。
-      void this._runModelInstall()
-      return
-    }
-    const script = join(PLUGIN_DIR, 'scripts', removing
-      ? (win ? 'uninstall-cleanup.ps1' : 'uninstall-cleanup.sh')
-      : (win ? 'setup-argos.ps1' : 'setup-argos.sh'))
-    if (removing) {
-      // 先停常驻 worker，避免运行时文件被运行中的进程占用；下次 translate 重新探测。
-      this._stopArgosWorker()
-    }
-    const argv = win
-      ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]
-      : [script]
-    const exe = win ? 'powershell.exe' : 'bash'
-    let child
-    try {
-      child = spawn(exe, argv, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch (error) {
-      this._setup = null
-      this._setStatus('modelStatus', { phase: 'failed', text: `spawn failed: ${error.message}` }, true)
-      return
-    }
-    this._debugLog(`setup spawn kind=${kind} exe=${exe} script=${script}`)
-    this._beginSetup(child)
-    let tail = ''
-    let pct = 0
-    const onChunk = (chunk) => {
-      for (const line of String(chunk).split(/\r?\n/)) {
-        const trimmed = cleanOutputLine(line)
-        // 警告行（pip / PowerShell Write-Warning / Python *Warning:）不进状态文字，避免误导用户；错误行仍保留。
-        if (trimmed && !WARNING_LINE_RE.test(trimmed)) tail = trimmed.slice(-200)
-        const parsed = parseSetupProgress(trimmed)
-        if (parsed !== null && parsed > pct) pct = parsed
-      }
-      this._setStatus('modelStatus', { phase: 'running', pct, text: tail })
-    }
-    child.stdout.on('data', (chunk) => onChunk(chunk))
-    child.stderr.on('data', (chunk) => onChunk(chunk))
-    child.on('error', (error) => {
-      this._endSetup()
-      this._setStatus('modelStatus', { phase: 'failed', text: `cannot start ${exe}: ${error.message}` }, true)
-      this._debugLog(`setup error: ${error?.message || error}`)
-    })
-    child.on('close', (code) => {
-      this._endSetup()
-      this._debugLog(`setup close kind=${kind} code=${code} tail=${JSON.stringify(tail)}`)
-      if (code === 0) {
-        this.argosCheckedAt = 0 // 下次 translate 立即重新解析 worker
-        if (removing) this._setStatus('modelStatus', { phase: 'missing', pct: 0, text: 'model removed' }, true)
-        else this._setStatus('modelStatus', { phase: 'ready', pct: 100, text: 'model installed' }, true)
-      } else {
-        this._setStatus('modelStatus', { phase: 'failed', text: `${exe} exit ${code}: ${tail}` }, true)
-      }
-    })
+    if (kind === 'remove') void this._runArgosRemove()
+    else void this._runModelInstall()
   }
 
   /** 进入一次安装/下载动作：登记 _setup 并写 pid 文件（跨进程活性锚，见 _setupOwnerAlive）。 */
@@ -1113,6 +1081,8 @@ export default class OfflineTranslator extends Service {
   async _runModelInstall() {
     if (this._setup) return
     this._beginSetup()
+    // 先给客户端即时反馈，再做可能慢的 python 探测——用户点按钮不该等探测。
+    this._setStatus('modelStatus', { phase: 'running', pct: 0, text: 'starting…' }, true)
     const signal = this.lifetime.signal
     const cacheDir = join(this.runtimeRoot, '.cache')
     const modelFile = join(cacheDir, MODEL_CACHE_NAME)
@@ -1177,6 +1147,44 @@ export default class OfflineTranslator extends Service {
     } catch (error) {
       this._debugLog(`install failed: ${error?.message || error}`)
       this._setStatus('modelStatus', { phase: 'failed', text: `${String(error?.message || error).slice(0, 120)} | ${manual}` }, true)
+    } finally {
+      this._endSetup()
+    }
+  }
+
+  /**
+   * 删除 argos 整句模型（纯 Node）：只删该语言对的模型包与下载缓存，
+   * 不动共享运行时（llama 二进制 / 全部 GGUF / python-embed），不杀 llama-server。
+   * 彻底清空运行时仍走 scripts/uninstall-cleanup.{ps1,sh}（README「卸载」）。
+   */
+  async _runArgosRemove() {
+    if (this._setup) return
+    this._beginSetup()
+    this._setStatus('modelStatus', { phase: 'removing', pct: 0, text: 'removing…' }, true)
+    try {
+      // 先停常驻 worker，避免包目录被运行中的 python 占用；下次 translate 重新探测。
+      this._stopArgosWorker()
+      // 能拿到 python 就用 argostranslate 的 package_data_dir 精确删；拿不到退回常见包目录。
+      let python = null
+      try {
+        python = await resolveArgosPython({
+          explicit: this.config.argosPython || undefined,
+          runtimeRoot: this.runtimeRoot,
+          probe: probePython,
+        })
+      } catch { /* 探测失败按无 python 处理，走常见目录 */ }
+      const removed = await removeArgosModel({
+        runtimeRoot: this.runtimeRoot,
+        python,
+        from: this.config.argosFrom || 'en',
+        to: this.config.argosTo || 'zh',
+      })
+      this.argosCheckedAt = 0
+      this._debugLog(`argos model removed: ${JSON.stringify(removed)}`)
+      this._setStatus('modelStatus', { phase: 'missing', pct: 0, text: 'model removed' }, true)
+    } catch (error) {
+      this._debugLog(`argos remove failed: ${error?.message || error}`)
+      this._setStatus('modelStatus', { phase: 'failed', text: String(error?.message || error).slice(0, 200) }, true)
     } finally {
       this._endSetup()
     }
