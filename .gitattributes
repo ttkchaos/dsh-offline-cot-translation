@@ -1,4 +1,10 @@
+# 默认按 LF 入库与检出（跨平台一致）；下面的逐类规则覆盖默认值。
+* text=auto eol=lf
+
 # PowerShell 5.1 对 LF-only 文件的 here-string 解析会报错（PS7 无此问题），
 # 本插件的 .ps1 必须保持 CRLF；.sh 保持 LF。
 *.ps1 text eol=crlf
 *.sh text eol=lf
+
+# 图标等二进制资源不做换行转换
+*.png binary

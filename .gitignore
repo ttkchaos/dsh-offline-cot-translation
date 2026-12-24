@@ -8,3 +8,15 @@ tmp-*
 
 runtime/
 .acl-report/
+
+# OS / 编辑器噪声
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp
+coverage/
+
+# 状态直写补丁的中间产物（profile 内的 patch 文件被直写时产生）
+*.statusbak
+*.statustmp

@@ -1,4 +1,4 @@
-# 支持渠道：GitHub 读此文件在仓库页渲染对应按钮。
+# 支持渠道：GitHub 只读取默认分支下的 .github/FUNDING.yml（放在仓库根目录不会渲染按钮）。
 # github_sponsors：在 github.com/sponsors/ttkchaos 开通 Sponsors 后按钮即生效。
 github_sponsors:
   - ttkchaos
